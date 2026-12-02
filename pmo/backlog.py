@@ -56,6 +56,21 @@ def stage(cfg: Config, store: Store, jira, spec: Spec, draft) -> list[dict]:
         except Exception:
             return None
 
+    # Issues pmo already created for this spec (found by label). Guards against duplicates when the
+    # local mapping is missing: lost .pmo folder, another machine, or a fresh CI container.
+    project = cfg.project["key"]
+    spec_label = f"spec-{spec.slug}"
+    try:
+        tagged = jira.search(f'project = "{project}" AND labels = "{spec_label}"')
+    except Exception:
+        tagged = []
+
+    def existing(*labels: str) -> dict | None:
+        for i in tagged:
+            if all(l in i["labels"] for l in labels):
+                return i
+        return None
+
     epic_refs: dict[str, str] = {}
     for epic in spec.epics:
         local = f"{spec.slug}:epic:{slugify(epic)}"
@@ -64,7 +79,8 @@ def stage(cfg: Config, store: Store, jira, spec: Spec, draft) -> list[dict]:
             [f"Epic from spec **{spec.title}**." + (f" Spec: [{spec.title}]({spec_url})" if spec_url else ""), "",
              "**Requirements in this epic**"] + [f"- {r.id}: {r.title}" for r in reqs]
         )
-        labels = base_labels + [f"spec-{spec.slug}"]
+        epic_label = f"pmo-epic-{slugify(epic)}"
+        labels = base_labels + [spec_label, epic_label]
         digest = _h(epic, desc, labels)
         mapping = {"kind": "jira", "local_id": local, "hash": digest}
         m = store.get_mapping("jira", local)
@@ -80,9 +96,17 @@ def stage(cfg: Config, store: Store, jira, spec: Spec, draft) -> list[dict]:
             draft.jira_update(cur, summary=epic, description_md=desc, labels=labels, mapping=mapping)
             actions.append({"action": "update", "kind": "epic", "key": m["remote_id"], "summary": epic})
             continue
+        found = existing(spec_label, epic_label)
+        if found:
+            draft.jira_link(found, mapping, f"Epic '{epic}' already exists in Jira as {found['key']} (labels "
+                                            f"{spec_label}, {epic_label}) but is not in pmo's local records.")
+            epic_refs[epic] = found["key"]
+            actions.append({"action": "link", "kind": "epic", "key": found["key"], "summary": epic})
+            continue
         link = {"url": spec_url, "title": f"Spec: {spec.title}"} if spec_url else None
         epic_refs[epic] = draft.jira_create(types["epic"], epic, desc, labels=labels, remote_link=link,
-                                            mapping=mapping)
+                                            mapping=mapping,
+                                            dedupe={"project": project, "labels": [spec_label, epic_label]})
         actions.append({"action": "create", "kind": "epic", "key": None, "summary": epic})
 
     for r in spec.requirements:
@@ -110,7 +134,15 @@ def stage(cfg: Config, store: Store, jira, spec: Spec, draft) -> list[dict]:
                               mapping=mapping)
             actions.append({"action": "update", "kind": "story", "key": m["remote_id"], "summary": r.title})
             continue
+        req_label = f"req-{r.id.lower()}"
+        found = existing(spec_label, req_label)
+        if found:
+            draft.jira_link(found, mapping, f"{r.id} '{r.title}' already exists in Jira as {found['key']} (labels "
+                                            f"{spec_label}, {req_label}) but is not in pmo's local records.")
+            actions.append({"action": "link", "kind": "story", "key": found["key"], "summary": r.title})
+            continue
         draft.jira_create(types["story"], r.title, desc, labels=labels, parent=parent, points=r.points,
-                          priority=pmap.get(r.priority or ""), mapping=mapping)
+                          priority=pmap.get(r.priority or ""), mapping=mapping,
+                          dedupe={"project": project, "labels": [spec_label, req_label]})
         actions.append({"action": "create", "kind": "story", "key": None, "summary": r.title})
     return actions

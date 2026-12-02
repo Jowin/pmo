@@ -121,5 +121,74 @@ class DraftSafety(unittest.TestCase):
         self.assertFalse(Path(".pmo/pages").exists())
 
 
+    def test_new_draft_supersedes_older_pending_one(self):
+        run("review", "--publish", "--quiet")                 # D1 report
+        run("align", "--apply")                               # D2 nudges
+        rc, outp = run("cycle", "--publish", "--nudge")       # D3 replaces both
+        self.assertIn("Replaces older pending draft(s) D1, D2", outp)
+        rc, outp = run("drafts", "apply", "D1")
+        self.assertEqual(rc, 4)
+        self.assertIn("superseded by D3", outp)
+        self.assertEqual(run("drafts", "apply", "D3")[0], 0)
+
+    def test_draft_with_nothing_left_to_do_retires_older_one(self):
+        run("backlog", "push", "spec.md")      # D1
+        run("backlog", "push", "spec.md")      # D2 supersedes D1
+        self.assertEqual(run("drafts", "apply", "D2")[0], 0)
+        Path("spec.md").write_text(Path("spec.md").read_text().replace("within 60 seconds", "within 30 seconds"))
+        run("backlog", "push", "spec.md")      # D3 update
+        Path("spec.md").write_text(Path("spec.md").read_text().replace("within 30 seconds", "within 60 seconds"))
+        rc, outp = run("backlog", "push", "spec.md")  # reverted: nothing to do, D3 must not stay applicable
+        self.assertIn("Retired older pending draft(s) D3", outp)
+        self.assertEqual(run("drafts", "apply", "D3")[0], 4)
+
+    def test_expired_draft_needs_force(self):
+        run("raid", "publish")
+        d = next(Path(".pmo/drafts").glob("D1-*")) / "draft.json"
+        data = json.loads(d.read_text())
+        data["created"] = "2000-01-01T00:00:00+00:00"
+        d.write_text(json.dumps(data))
+        self.assertIn("expired", run("drafts", "list")[1])
+        rc, outp = run("drafts", "apply", "D1")
+        self.assertEqual(rc, 4)
+        self.assertIn("days old", outp)
+        self.assertEqual(run("drafts", "apply", "D1", "--force")[0], 0)
+
+    def test_lost_local_state_links_existing_issues_instead_of_duplicating(self):
+        run("backlog", "push", "spec.md")
+        run("drafts", "apply", "D1")
+        n_issues = len(sandbox()["issues"])
+        import sqlite3
+        db = sqlite3.connect(".pmo/pmo.db")
+        db.execute("DELETE FROM mappings WHERE kind = 'jira'")  # e.g. a new laptop or CI container
+        db.execute("DELETE FROM meta")  # including the draft counter
+        db.commit()
+        db.close()
+        rc, outp = run("backlog", "push", "spec.md")
+        self.assertIn("0 to create", outp)
+        self.assertIn("Link to existing Jira issue", outp)
+        self.assertEqual(run("drafts", "apply", "D2")[0], 0)
+        self.assertEqual(len(sandbox()["issues"]), n_issues)
+        rc, outp = run("backlog", "trace")
+        self.assertNotIn("(not in scope)", outp)
+
+    def test_create_links_if_issue_appeared_after_drafting(self):
+        run("backlog", "push", "spec.md")                       # D1 drafted on "this machine"
+        draft = next(Path(".pmo/drafts").glob("D1-*")) / "draft.json"
+        snapshot = draft.read_text()
+        run("drafts", "apply", "D1")                            # "another machine" creates the issues
+        n_issues = len(sandbox()["issues"])
+        import sqlite3
+        db = sqlite3.connect(".pmo/pmo.db")
+        db.execute("DELETE FROM mappings WHERE kind = 'jira'")
+        db.commit()
+        db.close()
+        draft.write_text(snapshot)                               # the stale, still-pending draft
+        rc, outp = run("drafts", "apply", "D1")
+        self.assertEqual(rc, 0, outp)
+        self.assertIn("already existed in Jira", outp)
+        self.assertEqual(len(sandbox()["issues"]), n_issues)
+
+
 if __name__ == "__main__":
     unittest.main()

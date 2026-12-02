@@ -80,6 +80,9 @@ DEFAULTS: dict[str, Any] = {
         "comment_on_issues": True,
         "attention_label": "pmo-attention",
     },
+    "drafts": {
+        "max_age_days": 3,  # older drafts need --force to apply
+    },
 }
 
 

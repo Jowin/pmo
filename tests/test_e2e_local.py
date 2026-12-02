@@ -71,7 +71,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(run("kpi", "trend")[0], 0)
         rc, outp = run("drafts", "list")
         pending = [l.split()[0] for l in outp.splitlines() if l.startswith("D")]
-        self.assertGreaterEqual(len(pending), 5)
+        self.assertEqual(len(pending), 4)  # the `align --apply` nudge draft was superseded by `cycle --nudge`
+        self.assertIn("superseded", run("drafts", "list", "--all")[1])
         for d in pending:
             self.assertEqual(run("drafts", "apply", d)[0], 0, d)
         self.assertIn("No pending drafts", run("drafts", "list")[1])

@@ -35,6 +35,8 @@ bin/pmo drafts show D<n>                      # full preview: each new issue's d
 bin/pmo drafts apply D<n>                     # only after the user approves this draft
 ```
 
+Pushing again supersedes the previous pending draft for that spec, so after any spec edit, show the new draft.
+
 Show the user the draft. Give the summary table, then the full text of a representative story, and **every update diff**
 (updates overwrite text people may have refined in Jira). Wait for an explicit yes. If they want wording changes,
 change the spec and re-push (and discard the old draft), so the spec stays the source of truth. What the push stages:
@@ -42,7 +44,11 @@ change the spec and re-push (and discard the old draft), so the spec stays the s
 - the story description holds the user story, acceptance criteria as a checklist, and a link to the spec
 - labels: `pmo`, `spec-<slug>`, `req-fr-n`, `moscow-<priority>`; points go in the story-points field;
   priority follows `jira.priority_map`
-- a mapping is stored locally (on apply), so re-running stages only changed issues and never duplicates them
+- a mapping is stored locally (on apply), so re-running stages only changed issues
+- **no duplicates even without that local record** (new laptop, teammate's machine, CI): issues pmo created carry
+  `spec-<slug>` plus `req-fr-n` (stories) or `pmo-epic-<name>` (epics) labels. Before drafting a create, pmo searches Jira for
+  them and drafts a "link to existing issue" instead. It searches again at apply time, just before each create.
+  Don't remove those labels in Jira. If a draft shows links, apply it, then push again to see any content differences.
 - updates replace summary, description and points, and keep labels people added. The preview shows current → proposed.
   If the issue was edited in Jira after the draft was made, apply refuses; re-push for a fresh draft
 

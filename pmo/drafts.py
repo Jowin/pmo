@@ -10,7 +10,13 @@ Commands never write to Jira or Confluence directly. They build a draft:
 `pmo drafts apply D<n>` performs the operations. Before overwriting anything it checks
 that the target has not changed since the draft was made (Jira `updated`, Confluence
 page version) and refuses Confluence pages that pmo did not publish, unless --force.
-Applying is resumable: completed operations are skipped on re-run.
+Before creating a Jira issue it searches for one pmo already created for the same
+spec item (by label) and links to it instead. Applying is resumable: completed
+operations are skipped on re-run.
+
+Drafts go stale: a new draft supersedes older pending drafts with an overlapping
+``supersede`` key (same status report, same spec backlog, same page...), and drafts
+older than ``drafts.max_age_days`` need --force to apply.
 """
 
 from __future__ import annotations
@@ -26,7 +32,8 @@ from typing import Any
 from .markup import md_to_storage
 from .store import Store
 
-PMO_LABEL_PREFIXES = ("spec-", "req-", "moscow-")
+PMO_LABEL_PREFIXES = ("spec-", "req-", "moscow-", "pmo-epic-")
+OPEN_STATUSES = ("pending", "partial")
 
 
 class DraftError(Exception):
@@ -53,11 +60,12 @@ def published_dir(state_dir: Path) -> Path:
 
 
 class DraftBuilder:
-    def __init__(self, state_dir: Path, store: Store, title: str, command: str):
+    def __init__(self, state_dir: Path, store: Store, title: str, command: str, supersede: set[str] | None = None):
         self.state_dir = state_dir
         self.store = store
         self.title = title
         self.command = command
+        self.supersede = set(supersede or ())
         self.ops: list[dict] = []
         self.bodies: dict[str, str] = {}
 
@@ -77,10 +85,18 @@ class DraftBuilder:
     # ------------------------------------------------------------------ Jira
     def jira_create(self, issue_type: str, summary: str, description_md: str, *, labels: list[str],
                     parent: str | None = None, points: float | None = None, priority: str | None = None,
-                    remote_link: dict | None = None, mapping: dict | None = None) -> str:
+                    remote_link: dict | None = None, mapping: dict | None = None,
+                    dedupe: dict | None = None) -> str:
+        """``dedupe`` = {"project": KEY, "labels": [...]}: at apply time, link to an existing issue carrying all
+        these labels instead of creating a duplicate."""
         return self._add({"op": "jira.create", "issue_type": issue_type, "summary": summary, "labels": labels,
                           "parent": parent, "points": points, "priority": priority, "remote_link": remote_link,
-                          "mapping": mapping}, description_md)
+                          "mapping": mapping, "dedupe": dedupe}, description_md)
+
+    def jira_link(self, existing: dict, mapping: dict, reason: str) -> str:
+        """Record (locally) that a spec item already exists in Jira as ``existing``. No Jira write."""
+        return self._add({"op": "local.link", "key": existing["key"], "summary": existing.get("summary", ""),
+                          "mapping": mapping, "reason": reason})
 
     def jira_update(self, current: dict, *, summary: str | None = None, description_md: str | None = None,
                     labels: list[str] | None = None, points: float | None = None, mapping: dict | None = None) -> str:
@@ -129,10 +145,29 @@ class DraftBuilder:
         return self._add({"op": "local.nudged", "keys": keys, "day": day})
 
     # ------------------------------------------------------------------ save
+    def _supersede_older(self, new_id: str | None) -> list[str]:
+        out = []
+        if not self.supersede:
+            return out
+        for old in list_drafts(self.state_dir):
+            if (old.id != new_id and old.data["status"] in OPEN_STATUSES
+                    and self.supersede & set(old.data.get("supersede", []))):
+                old.data["status"] = "superseded"
+                old.data["superseded_by"] = new_id or "a later run that found nothing left to change"
+                old.save()
+                old.write_preview()
+                out.append(old.id)
+        return out
+
     def save(self) -> "Draft | None":
+        """Save the draft (None if there is nothing to change). Either way, older pending drafts with an
+        overlapping supersede key are retired so they can't be applied by mistake."""
         if not self.ops:
+            self.superseded = self._supersede_older(None)
             return None
-        seq = int(self.store.get_meta("draft_seq", 0) or 0) + 1
+        on_disk = [int(m.group(1)) for m in (re.match(r"D(\d+)-", x.name)
+                                             for x in drafts_dir(self.state_dir).glob("D*")) if m]
+        seq = max([int(self.store.get_meta("draft_seq", 0) or 0), *on_disk]) + 1
         self.store.set_meta("draft_seq", seq)
         did = f"D{seq}"
         d = drafts_dir(self.state_dir) / f"{did}-{_slug(self.title)}"
@@ -140,9 +175,10 @@ class DraftBuilder:
         for fname, body in self.bodies.items():
             (d / fname).write_text(body)
         data = {"id": did, "title": self.title, "command": self.command, "created": _now(),
-                "status": "pending", "ops": self.ops}
+                "status": "pending", "supersede": sorted(self.supersede), "ops": self.ops}
         (d / "draft.json").write_text(json.dumps(data, indent=2, default=str))
         draft = Draft(d)
+        draft.superseded = self._supersede_older(did)
         draft.write_preview()
         return draft
 
@@ -162,6 +198,16 @@ class Draft:
     @property
     def ops(self) -> list[dict]:
         return self.data["ops"]
+
+    def age_days(self) -> float:
+        created = datetime.fromisoformat(self.data["created"])
+        return (datetime.now(timezone.utc) - created).total_seconds() / 86400
+
+    def expired(self, max_age_days: float | None) -> bool:
+        return bool(max_age_days) and self.data["status"] in OPEN_STATUSES and self.age_days() > max_age_days
+
+    def display_status(self, max_age_days: float | None) -> str:
+        return "expired" if self.expired(max_age_days) else self.data["status"]
 
     def body(self, op: dict) -> str | None:
         f = op.get("body_file")
@@ -232,6 +278,8 @@ def describe(op: dict, ops: list[dict] | None = None) -> tuple[str, str]:
         return f"Update Confluence page v{op['expect_version']}{warn}", op["title"]
     if k == "local.nudged":
         return "Record nudge dates (local only)", ", ".join(op["keys"])
+    if k == "local.link":
+        return "Link to existing Jira issue (no Jira change)", f"{op['key']} {op['summary']}"
     return k, ""
 
 
@@ -240,7 +288,8 @@ def render_preview(draft: Draft) -> str:
     pending = [o for o in draft.ops if o["status"] != "done"]
     status = {"pending": "PENDING — nothing has been written to Jira or Confluence yet.",
               "applied": "APPLIED.", "partial": "PARTIALLY APPLIED — re-run apply to finish.",
-              "discarded": "DISCARDED."}[d["status"]]
+              "discarded": "DISCARDED.",
+              "superseded": f"SUPERSEDED by {d.get('superseded_by')} — this draft can no longer be applied."}[d["status"]]
     out = [f"# Draft {d['id']}: {d['title']}", "",
            f"- Created: {d['created']} by `{d['command']}`",
            f"- Status: **{status}**",
@@ -266,6 +315,9 @@ def render_preview(draft: Draft) -> str:
                     f"- Priority: {o['priority'] or '(project default)'}"]
             if o.get("remote_link"):
                 out.append(f"- Link: {o['remote_link']['url']}")
+            if o.get("dedupe"):
+                out.append(f"- Duplicate guard: just before creating, Jira is searched for an issue with labels "
+                           f"{', '.join(o['dedupe']['labels'])}; if one exists it is linked instead of created.")
             out += ["", f"Description (`{o['body_file']}`):", "", _fence(body or "")]
         elif k == "jira.update":
             cur = o["current"]
@@ -300,6 +352,10 @@ def render_preview(draft: Draft) -> str:
                         f"Content (`{o['body_file']}`):", "", _fence(body or "")]
         elif k == "local.nudged":
             out.append("Stores today's date so the same issues are not nudged again for 3 days.")
+        elif k == "local.link":
+            out.append(f"{o['reason']} pmo will track `{o['mapping']['local_id']}` as {o['key']} instead of creating a "
+                       "new issue. Its content is not changed; run the command again after applying to see any "
+                       "differences as an update.")
         if o.get("result"):
             out.append(f"\n**Result:** {o['result']}")
         if o.get("error"):
@@ -309,6 +365,8 @@ def render_preview(draft: Draft) -> str:
 
 def summary_text(draft: Draft) -> str:
     lines = [f"Draft {draft.id}: {draft.data['title']} — {len(draft.ops)} change(s), nothing written yet."]
+    if getattr(draft, "superseded", None):
+        lines.append(f"  (Replaces older pending draft(s) {', '.join(draft.superseded)}, which can no longer be applied.)")
     for o in draft.ops:
         a, t = describe(o)
         lines.append(f"  {o['n']:>2}. {a}: {t}")
@@ -321,10 +379,16 @@ def summary_text(draft: Draft) -> str:
 
 
 def apply(draft: Draft, *, jira, conf, store: Store, state_dir: Path, force: bool = False,
-          log=print) -> bool:
+          max_age_days: float | None = None, log=print) -> bool:
     """Apply pending operations in order. Stops at the first failure. Returns True if all done."""
     if draft.data["status"] == "discarded":
         raise DraftError(f"Draft {draft.id} was discarded.")
+    if draft.data["status"] == "superseded":
+        raise DraftError(f"Draft {draft.id} was superseded by {draft.data.get('superseded_by')}; "
+                         "review and apply that one instead.")
+    if not force and draft.expired(max_age_days):
+        raise DraftError(f"Draft {draft.id} is {draft.age_days():.1f} days old (limit {max_age_days:g}). Re-run "
+                         f"`{draft.data['command']}` for a fresh draft, or apply with --force after re-checking it.")
     if draft.data["status"] == "applied":
         log(f"Draft {draft.id} is already applied.")
         return True
@@ -343,8 +407,10 @@ def apply(draft: Draft, *, jira, conf, store: Store, state_dir: Path, force: boo
             o["status"] = "done"
             o.pop("error", None)
             a, t = describe(o)
-            log(f"  ✓ {o['n']:>2}. {a}: {t}" + (f" → {o['result'].get('key') or o['result'].get('url') or ''}"
-                                                if isinstance(o["result"], dict) else ""))
+            res = o["result"] if isinstance(o["result"], dict) else {}
+            note = " (already existed in Jira: linked, not created)" if res.get("linked_existing") and \
+                o["op"] == "jira.create" else ""
+            log(f"  ✓ {o['n']:>2}. {a}: {t} → {res.get('key') or res.get('url') or ''}{note}")
         except Exception as e:  # stop here; remaining ops stay pending
             o["status"] = "failed"
             o["error"] = str(e)[:500]
@@ -365,6 +431,16 @@ def _apply_op(o: dict, draft: Draft, *, jira, conf, store: Store, state_dir: Pat
     k = o["op"]
     body = draft.body(o)
     if k == "jira.create":
+        if o.get("dedupe"):
+            dd = o["dedupe"]
+            jql = f'project = "{dd["project"]}" AND ' + " AND ".join(f'labels = "{l}"' for l in dd["labels"])
+            found = jira.search(jql, limit=5)
+            if found:
+                key = found[0]["key"]
+                if o.get("mapping"):
+                    m = o["mapping"]
+                    store.set_mapping(m["kind"], m["local_id"], key, jira.browse_url(key), "")
+                return {"key": key, "url": jira.browse_url(key), "linked_existing": True}
         parent = o["parent"]
         if isinstance(parent, str) and parent.startswith("@"):
             parent = (draft.ops[int(parent[1:]) - 1].get("result") or {}).get("key")
@@ -425,6 +501,10 @@ def _apply_op(o: dict, draft: Draft, *, jira, conf, store: Store, state_dir: Pat
         if o.get("mapping_id"):
             store.set_mapping("confluence", o["mapping_id"], res["id"], res["url"])
         return {"id": res["id"], "url": res["url"]}
+    if k == "local.link":
+        m = o["mapping"]
+        store.set_mapping(m["kind"], m["local_id"], o["key"], jira.browse_url(o["key"]), "")
+        return {"key": o["key"], "linked_existing": True}
     if k == "local.nudged":
         nudged = store.get_meta("nudged", {}) or {}
         nudged.update({key: o["day"] for key in o["keys"]})
@@ -446,7 +526,7 @@ def purge(state_dir: Path, keep_days: int = 30) -> int:
     n = 0
     cutoff = datetime.now(timezone.utc).timestamp() - keep_days * 86400
     for dr in list_drafts(state_dir):
-        if dr.data["status"] in ("applied", "discarded") and dr.path.stat().st_mtime < cutoff:
+        if dr.data["status"] in ("applied", "discarded", "superseded") and dr.path.stat().st_mtime < cutoff:
             shutil.rmtree(dr.path)
             n += 1
     return n

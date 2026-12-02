@@ -61,6 +61,9 @@ checkin_window_days = 5
 [align]
 comment_on_issues = true
 attention_label = "pmo-attention"
+
+[drafts]
+max_age_days = 3                  # older drafts need --force to apply; re-run the command instead
 """
 
 
@@ -106,10 +109,11 @@ class Ctx:
     # ---------------------------------------------------------------- drafts
     # Nothing in the CLI writes to Jira or Confluence directly: writes are staged
     # in a draft, shown, and performed only by `pmo drafts apply <id>`.
-    def draft(self, title: str):
+    def draft(self, title: str, *supersede: str):
+        """Start a draft. ``supersede`` keys name what it replaces: an older pending draft sharing a key is retired."""
         from .drafts import DraftBuilder
 
-        return DraftBuilder(self.cfg.state_dir, self.store, title, self.command)
+        return DraftBuilder(self.cfg.state_dir, self.store, title, self.command, set(supersede))
 
     def stage_page(self, builder, title: str, md: str, labels: list[str], mapping_id: str | None = None) -> None:
         builder.confluence_page(self.require_conf(), title, md, labels=labels, mapping_id=mapping_id)
@@ -121,6 +125,8 @@ class Ctx:
         d = builder.save()
         if d is None:
             print("No changes to draft: Jira/Confluence are already up to date.")
+            if getattr(builder, "superseded", None):
+                print(f"(Retired older pending draft(s) {', '.join(builder.superseded)}: they are no longer needed.)")
             return None
         if not brief:
             print((d.path / "preview.md").read_text())
@@ -267,7 +273,7 @@ def cmd_spec_publish(ctx: Ctx) -> int:
                 if m:
                     lines.append(f"_Jira: [{m['remote_id']}]({m['url']})_")
     title = a.title or f"Spec: {spec.title}"
-    b = ctx.draft(f"Publish {title}")
+    b = ctx.draft(f"Publish {title}", f"page:spec:{spec.slug}")
     ctx.stage_page(b, title, "\n".join(lines), ["pmo", "spec"], f"spec:{spec.slug}")
     ctx.finish(b)
     return 0
@@ -310,7 +316,7 @@ def cmd_backlog_push(ctx: Ctx) -> int:
               f"Run `pmo spec lint {a.file}` or pass --force.")
         return 2
     _register_spec(ctx, spec.slug, a.file)
-    b = ctx.draft(f"Backlog for spec {spec.title}")
+    b = ctx.draft(f"Backlog for spec {spec.title}", f"backlog:{spec.slug}")
     actions = stage(ctx.cfg, ctx.store, ctx.jira, spec, b)
     created = sum(1 for x in actions if x["action"] == "create")
     updated = sum(1 for x in actions if x["action"] == "update")
@@ -318,7 +324,10 @@ def cmd_backlog_push(ctx: Ctx) -> int:
     for x in actions:
         if x["action"] == "missing":
             print(f"! {x['key']} ({x['summary']}) is mapped but no longer found in Jira — not recreated.")
-    print(f"{created} to create, {updated} to update, {len(actions) - created - updated} unchanged/skipped")
+    linked = sum(1 for x in actions if x["action"] == "link")
+    print(f"{created} to create, {updated} to update, "
+          + (f"{linked} to link to existing issues, " if linked else "")
+          + f"{len(actions) - created - updated - linked} unchanged/skipped")
     return 0
 
 
@@ -416,7 +425,7 @@ def cmd_checkin_digest(ctx: Ctx) -> int:
     if a.publish:
         monday = ctx.today - timedelta(days=ctx.today.weekday())
         title = f"{ctx.cfg.project['name']} check-ins — week of {monday.isoformat()}"
-        b = ctx.draft(f"Publish {title}")
+        b = ctx.draft(f"Publish {title}", f"page:checkins:{monday.isoformat()}")
         ctx.stage_page(b, title, md, ["pmo", "checkin"], f"checkins:{monday.isoformat()}")
         ctx.finish(b)
     return 0
@@ -519,7 +528,7 @@ def cmd_align(ctx: Ctx) -> int:
     else:
         print(findings_markdown(findings))
     if a.apply:
-        b = ctx.draft(f"Alignment nudges {ctx.today.isoformat()}")
+        b = ctx.draft(f"Alignment nudges {ctx.today.isoformat()}", "nudges")
         stage_nudges(ctx.cfg, ctx.store, findings, b, ctx.today)
         print()
         ctx.finish(b)
@@ -563,7 +572,7 @@ def cmd_review(ctx: Ctx) -> int:
     a = ctx.args
     md, _ = _build_review(ctx)
     if a.publish:
-        b = ctx.draft(f"Status report {ctx.today.isoformat()}")
+        b = ctx.draft(f"Status report {ctx.today.isoformat()}", "report")
         _stage_report_pages(ctx, b, md)
         ctx.finish(b, brief=a.quiet)  # the preview contains the full report
     elif not a.quiet:
@@ -579,7 +588,8 @@ def cmd_cycle(ctx: Ctx) -> int:
     a.no_snapshot, a.out = False, None
     md, findings = _build_review(ctx)
     if a.publish or a.nudge:
-        b = ctx.draft(f"PMO cycle {ctx.today.isoformat()}")
+        b = ctx.draft(f"PMO cycle {ctx.today.isoformat()}", *(["report"] if a.publish else []),
+                      *(["nudges"] if a.nudge else []))
         if a.publish:
             _stage_report_pages(ctx, b, md)
         if a.nudge:
@@ -626,7 +636,7 @@ def cmd_raid_publish(ctx: Ctx) -> int:
         rows = ctx.store.raid(kind=kind, status=None)
         if rows:
             parts += ["", f"## {kind.capitalize()}s", "", raid_markdown(rows)]
-    b = ctx.draft("Publish RAID log")
+    b = ctx.draft("Publish RAID log", "page:raid")
     ctx.stage_page(b, f"{ctx.cfg.project['name']} RAID log", "\n".join(parts), ["pmo", "raid"], "raid")
     ctx.finish(b)
     return 0
@@ -655,7 +665,7 @@ def cmd_docs_publish(ctx: Ctx) -> int:
     a = ctx.args
     md = Path(a.file).read_text()
     title = a.title or next((l[2:].strip() for l in md.splitlines() if l.startswith("# ")), Path(a.file).stem)
-    b = ctx.draft(f"Publish {title}")
+    b = ctx.draft(f"Publish {title}", f"page:doc:{Path(a.file).as_posix()}")
     ctx.stage_page(b, title, md, ["pmo"] + (a.label or []), f"doc:{Path(a.file).as_posix()}")
     ctx.finish(b)
     return 0
@@ -670,7 +680,7 @@ def cmd_docs_release_notes(ctx: Ctx) -> int:
     print(md)
     if a.publish:
         title = a.title or f"{ctx.cfg.project['name']} release notes {ctx.today.isoformat()}"
-        b = ctx.draft(f"Publish {title}")
+        b = ctx.draft(f"Publish {title}", f"page:release-notes:{title}")
         ctx.stage_page(b, title, md, ["pmo", "release-notes"], f"release-notes:{title}")
         print()
         ctx.finish(b, brief=True)  # notes were printed above
@@ -683,6 +693,7 @@ def cmd_docs_release_notes(ctx: Ctx) -> int:
 def cmd_drafts_list(ctx: Ctx) -> int:
     from .drafts import describe, list_drafts
 
+    max_age = ctx.cfg.data["drafts"]["max_age_days"]
     rows = list_drafts(ctx.cfg.state_dir)
     if not ctx.args.all:
         rows = [d for d in rows if d.data["status"] in ("pending", "partial")]
@@ -691,8 +702,10 @@ def cmd_drafts_list(ctx: Ctx) -> int:
         return 0
     for d in rows:
         kinds = sorted({describe(o)[0].split(":")[0] for o in d.ops})
-        print(f"{d.id:5} {d.data['status']:9} {d.data['created'][:16]}  {d.data['title']}  "
+        print(f"{d.id:5} {d.display_status(max_age):10} {d.age_days():4.1f}d  {d.data['title']}  "
               f"({len(d.ops)} change(s): {'; '.join(kinds)[:80]})")
+    if any(d.expired(max_age) for d in rows):
+        print(f"\nExpired drafts are older than {max_age:g} days: re-run their command for a fresh draft.")
     return 0
 
 
@@ -709,13 +722,22 @@ def cmd_drafts_apply(ctx: Ctx) -> int:
 
     d = load_draft(ctx.cfg.state_dir, ctx.args.id)
     print(f"Applying draft {d.id}: {d.data['title']}")
-    ok = apply(d, jira=ctx.jira, conf=ctx.conf, store=ctx.store, state_dir=ctx.cfg.state_dir, force=ctx.args.force)
+    ok = apply(d, jira=ctx.jira, conf=ctx.conf, store=ctx.store, state_dir=ctx.cfg.state_dir, force=ctx.args.force,
+               max_age_days=ctx.cfg.data["drafts"]["max_age_days"])
     if ok:
         print(f"Draft {d.id} applied.")
         return 0
     print(f"Draft {d.id} stopped at a failure. Fix it, then re-run `pmo drafts apply {d.id}` to continue "
           "(completed changes are not repeated).")
     return 4
+
+
+def cmd_drafts_purge(ctx: Ctx) -> int:
+    from .drafts import purge
+
+    n = purge(ctx.cfg.state_dir, ctx.args.days)
+    print(f"Removed {n} applied/discarded/superseded draft folder(s) older than {ctx.args.days} days.")
+    return 0
 
 
 def cmd_drafts_discard(ctx: Ctx) -> int:
@@ -912,9 +934,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = dr.add_parser("apply", help="write the draft to Jira/Confluence")
     s.add_argument("id")
     s.add_argument("--force", action="store_true",
-                   help="overwrite even if the target changed since drafting, or the page was not published by pmo")
+                   help="apply even if the draft is expired, the target changed since drafting, "
+                        "or the page was not published by pmo")
     s = dr.add_parser("discard", help="drop a draft without writing anything")
     s.add_argument("id")
+    s = dr.add_parser("purge", help="delete old applied/discarded/superseded draft folders")
+    s.add_argument("--days", type=int, default=30)
 
     sb = sub.add_parser("sandbox", help="offline sandbox (backend = local)").add_subparsers(dest="sandbox_cmd",
                                                                                            required=True)
@@ -942,6 +967,7 @@ DISPATCH = {
     ("docs", "release-notes"): cmd_docs_release_notes,
     ("drafts", "list"): cmd_drafts_list, ("drafts", "show"): cmd_drafts_show,
     ("drafts", "apply"): cmd_drafts_apply, ("drafts", "discard"): cmd_drafts_discard,
+    ("drafts", "purge"): cmd_drafts_purge,
     ("sandbox", "seed"): cmd_sandbox, ("sandbox", "move"): cmd_sandbox,
 }
 

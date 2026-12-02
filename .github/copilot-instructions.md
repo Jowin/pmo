@@ -38,6 +38,8 @@ Slash commands for each are in `.github/prompts/` (type `/pmo-review` etc. in Co
   draft `D<n>` and print it. Show the user the draft (summary + actual text or diffs), wait for an explicit yes for
   that draft, then run `bin/pmo drafts apply D<n>`. Never apply without approval, and never add `--force` on your own.
   If apply stops because something changed since drafting, re-run the command and show the new draft.
+- Re-running a command supersedes its older pending draft, and drafts older than 3 days expire. Always apply the newest
+  draft; don't `--force` an expired or superseded one.
 - Report numbers from the tool output; never invent KPIs. If data is missing, say what is missing.
 - Specs must keep the `#### FR-n: Title [Must] [3 pts]` heading format; never renumber existing FR ids.
 

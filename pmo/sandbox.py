@@ -77,6 +77,8 @@ class LocalJira:
             items = [i for i in items if i["key"] in keys]
         if re.search(r"\bsprint\s*=", jql, re.I):
             return []
+        for label in re.findall(r'labels\s*=\s*"?([^"\s)]+)"?', jql, re.I):
+            items = [i for i in items if label in i["labels"]]
         items.sort(key=lambda i: int(i["key"].split("-")[1]))
         return [dict(i) for i in items[:limit]]
 

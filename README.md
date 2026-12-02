@@ -85,7 +85,7 @@ pmo review [--publish] [--dashboard] [--out FILE]
 pmo cycle [--publish] [--dashboard] [--nudge]          # cron/CI routine
 pmo raid add|list|update|publish
 pmo docs new|publish|release-notes
-pmo drafts list|show|apply|discard                      # the only way anything is written
+pmo drafts list|show|apply|discard|purge                # the only way anything is written
 pmo sandbox seed|move                                   # offline backend only
 ```
 
@@ -110,6 +110,11 @@ Then `pmo drafts list`, `pmo drafts show D<n>`, `pmo drafts apply D<n>`.
   last published). The `op-NN.md` files can be edited before applying. `pmo drafts apply` refuses to apply if the
   issue or page changed after the draft was made, or if it would replace a Confluence page pmo didn't create, unless you
   pass `--force`. It is resumable: completed steps are not repeated.
+- **Drafts expire and supersede.** Re-running a command retires the older pending draft for the same report, page,
+  spec backlog or nudges. Drafts older than `drafts.max_age_days` (default 3) need `--force`. `pmo drafts purge` cleans up.
+- **No duplicate issues.** Issues pmo creates carry `spec-<slug>` plus `req-fr-n` or `pmo-epic-<name>` labels. If the
+  local state is missing (another machine, a fresh CI container), `backlog push` finds those issues and drafts a link instead of a
+  create. Every create also re-checks Jira at apply time.
 
 - **State** lives in `.pmo/pmo.db` (SQLite): check-ins, KPI snapshots, the RAID log, the scope baseline, and spec→Jira / doc→Confluence mappings
   (this is what makes `backlog push` and `publish` idempotent).

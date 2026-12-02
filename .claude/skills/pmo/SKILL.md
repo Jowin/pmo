@@ -67,6 +67,12 @@ Always follow these steps:
 
 `bin/pmo drafts list` shows pending drafts. Unattended runs (`cycle` from cron) only prepare drafts; a person applies them.
 
+Drafts go stale on purpose:
+- Re-running a command **supersedes** the older pending draft for the same thing (same spec backlog, status report,
+  nudges, or page). A superseded draft can't be applied, so always apply the newest one.
+- Drafts older than `drafts.max_age_days` (default 3) are **expired**: re-run the command rather than forcing an old draft.
+- `bin/pmo drafts purge` deletes old applied, discarded and superseded draft folders.
+
 ## Rules
 
 - Never run `drafts apply` without the user's explicit approval of that draft in this conversation, even if they
