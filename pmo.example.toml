@@ -1,0 +1,47 @@
+# pmo configuration. Secrets are NOT stored here: set the env vars named below.
+backend = "atlassian"   # "atlassian" for real Jira/Confluence, "local" for the offline sandbox
+state_dir = ".pmo"
+
+[project]
+name = "My Project"
+key = "PROJ"                     # Jira project key
+start_date = "2026-12-02"
+target_date = "2027-02-24"
+team = ["Ada", "Grace", "Linus", "Margaret"]   # display names exactly as in Jira
+checkin_cadence = "daily"         # daily | weekly
+milestones = [
+  { name = "Beta", date = "2027-01-27" },
+  { name = "GA", date = "2027-02-24" },
+]
+
+[jira]
+base_url = "https://your-site.atlassian.net"
+deployment = "cloud"              # cloud | server (Data Center)
+auth = "basic"                    # basic = email + API token, bearer = personal access token
+email_env = "JIRA_EMAIL"
+token_env = "JIRA_API_TOKEN"
+board_id = 0                      # set to enable sprint velocity / say-do
+# scope_jql = "project = PROJ AND labels = pmo"
+story_points_field = "customfield_10016"
+epic_link = "parent"              # Data Center: the Epic Link field id, e.g. "customfield_10014"
+blocked_statuses = ["Blocked"]
+# priority_map = { Must = "High", Should = "Medium", Could = "Low" }
+
+[confluence]
+base_url = "https://your-site.atlassian.net/wiki"
+deployment = "cloud"
+space_key = "PROJ"
+parent_page_id = ""               # page under which reports/specs are created
+# email_env / token_env default to the Jira ones
+
+[kpi]
+throughput_weeks = 6
+wip_limit_per_person = 3
+stale_days = 5
+blocked_days = 2
+aging_wip_days = 10
+checkin_window_days = 5
+
+[align]
+comment_on_issues = true
+attention_label = "pmo-attention"

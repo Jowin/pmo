@@ -1,0 +1,75 @@
+# Example feature brief. `pmo spec new --brief examples/brief.toml` turns this into a full spec.
+title = "Self-serve team invitations"
+owner = "Ada (PM)"
+summary = "Let workspace admins invite teammates by email or link so teams can onboard without contacting support."
+problem = "32% of support tickets in Q3 were invite requests; median time-to-second-user is 6 days."
+goals = ["Admins can invite teammates without support", "Cut time-to-second-user to under 1 day"]
+non_goals = ["SSO / SCIM provisioning", "Granular custom roles"]
+personas = ["Workspace admin", "Invited teammate"]
+nfrs = ["Invite email delivered within 60 seconds at P95", "WCAG 2.1 AA for all new screens", "Invite links expire after 7 days"]
+dependencies = ["Email provider templates (Platform team)"]
+risks = ["Invite spam abuse — mitigate with per-workspace rate limit"]
+questions = ["Should non-admin members be allowed to invite?"]
+rollout = "Behind the `team_invites` flag; 10% of new workspaces for one week, then 100%."
+
+[[metrics]]
+name = "Support tickets about invites"
+baseline = "120/month"
+target = "< 20/month"
+source = "Zendesk tag invite"
+
+[[metrics]]
+name = "Median time-to-second-user"
+baseline = "6 days"
+target = "< 1 day"
+source = "Product analytics"
+
+[[milestones]]
+name = "Beta"
+date = "2027-01-15"
+exit = "Invites by email working for flagged workspaces"
+
+[[milestones]]
+name = "GA"
+date = "2027-02-15"
+exit = "All metrics instrumented, flag at 100%"
+
+[[epics]]
+name = "Invitations"
+
+  [[epics.requirements]]
+  title = "Invite by email"
+  priority = "Must"
+  points = 5
+  story = "As a workspace admin, I want to invite teammates by email so that they can join without contacting support."
+  acceptance = [
+    "Given an admin enters up to 20 valid emails, when they press Send, then each address receives an invite within 60 seconds",
+    "Given an email is already a member, when invited, then the admin sees 'already a member' and no email is sent",
+  ]
+
+  [[epics.requirements]]
+  title = "Shareable invite link"
+  priority = "Should"
+  points = 3
+  story = "As a workspace admin, I want a shareable invite link so that I can onboard a whole team at once."
+  acceptance = [
+    "Given an admin generates a link, when a user opens it within 7 days, then they can join the workspace",
+    "Given a link is older than 7 days, when opened, then the user sees an 'expired link' page",
+  ]
+
+  [[epics.requirements]]
+  title = "Revoke pending invites"
+  priority = "Could"
+  points = 2
+  story = "As a workspace admin, I want to revoke a pending invite so that mistakes can be corrected."
+  acceptance = ["Given a pending invite, when the admin revokes it, then the invite link returns 'revoked'"]
+
+[[epics]]
+name = "Abuse protection"
+
+  [[epics.requirements]]
+  title = "Rate-limit invites"
+  priority = "Must"
+  points = 3
+  story = "As the platform, I want to rate-limit invites per workspace so that invites cannot be used for spam."
+  acceptance = ["Given a workspace has sent 200 invites in 24 hours, when another is sent, then the request is rejected with a clear message"]

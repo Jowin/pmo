@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# Run the pmo CLI from anywhere without installing: bin/pmo <command>
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONPATH="$DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m pmo "$@"
