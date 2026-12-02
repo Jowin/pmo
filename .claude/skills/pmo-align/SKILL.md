@@ -33,15 +33,17 @@ bin/pmo align --fail-on high       # exit 3 if any high or critical finding (CI 
 3. Separate *data hygiene* (Jira doesn't reflect reality; a quick fix) from *delivery problems* (work actually stuck).
 4. Recurring findings across weeks (compare with `bin/pmo kpi trend`) point to a process issue; raise it for the retro.
 
-## Nudging (writes to Jira)
+## Nudging (writes to Jira, via a draft)
 
 ```bash
-bin/pmo align --apply
+bin/pmo align --apply          # drafts the comments + labels; posts nothing
+bin/pmo drafts apply D<n>      # only after the user approves the draft
 ```
 
-This posts **one consolidated comment per affected issue** (at most every 3 days per issue) and adds the
+The draft has **one consolidated comment per affected issue** (at most every 3 days per issue) plus the
 `pmo-attention` label. It covers only issue-level findings (readiness, ownership, flow, blocker, alignment).
-Confirm with the user first and tell them how many issues will be touched. Turn comments off with
+Comments post under the user's Jira account and notify watchers, so show the user the exact comment text and the number of
+issues, and let them drop issues by editing or deleting lines in the draft's `op-NN.md` files before applying. Turn comments off with
 `align.comment_on_issues = false` (then it only labels).
 
 For people-level findings (missed check-ins, low confidence, idle capacity), draft a short message for the user to send.

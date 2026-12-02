@@ -163,33 +163,53 @@ class LocalConfluence:
                 return {"id": p["id"], "version": p["version"], "url": p["url"]}
         return None
 
-    def get_page(self, page_id: str) -> dict:
-        return dict(self.state.data["pages"][page_id])
+    def _write_html(self, p: dict) -> None:
+        self.pages_dir.mkdir(parents=True, exist_ok=True)
+        Path(p["url"].removeprefix("file://")).write_text(
+            f"<!doctype html><meta charset=utf-8><title>{p['title']}</title>"
+            f"<body style='font-family:system-ui;max-width:900px;margin:2rem auto'>{p['body']}</body>"
+        )
+
+    def create_page(self, title: str, storage: str, parent_id: str | None) -> dict:
+        self.state.data["page_seq"] += 1
+        pid = str(self.state.data["page_seq"])
+        slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60]
+        fpath = self.pages_dir / f"{pid}-{slug}.html"
+        p = self.state.data["pages"][pid] = {"id": pid, "title": title, "version": 1, "body": storage,
+                                             "parent": parent_id, "labels": [], "url": fpath.resolve().as_uri()}
+        self._write_html(p)
+        self.state.save()
+        return {"id": pid, "url": p["url"]}
+
+    def update_page(self, page_id: str, title: str, storage: str, version: int, message: str = "") -> dict:
+        p = self.state.data["pages"][page_id]
+        if p["version"] != version:
+            raise RuntimeError(f"version conflict on page {page_id}: have {p['version']}, sent {version}")
+        p.update(title=title, body=storage, version=version + 1)
+        self._write_html(p)
+        self.state.save()
+        return {"id": page_id, "url": p["url"]}
+
+    def add_labels(self, page_id: str, labels: list[str]) -> None:
+        p = self.state.data["pages"][page_id]
+        p["labels"] = sorted(set(p["labels"]) | set(labels))
+        self.state.save()
 
     def upsert_page(self, title, markdown, *, parent_id=None, labels=None, message="") -> dict:
         storage = md_to_storage(markdown)
         existing = self.find_page(title)
-        pages = self.state.data["pages"]
         if existing:
-            p = pages[existing["id"]]
-            p["version"] += 1
-            p["body"] = storage
-            action = "updated"
+            res = self.update_page(existing["id"], title, storage, existing["version"], message)
+            res["action"] = "updated"
         else:
-            self.state.data["page_seq"] += 1
-            pid = str(self.state.data["page_seq"])
-            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60]
-            fpath = self.pages_dir / f"{pid}-{slug}.html"
-            p = pages[pid] = {"id": pid, "title": title, "version": 1, "body": storage,
-                              "parent": parent_id, "labels": labels or [], "url": fpath.resolve().as_uri()}
-            action = "created"
-        self.pages_dir.mkdir(parents=True, exist_ok=True)
-        Path(p["url"].removeprefix("file://")).write_text(
-            f"<!doctype html><meta charset=utf-8><title>{title}</title>"
-            f"<body style='font-family:system-ui;max-width:900px;margin:2rem auto'>{storage}</body>"
-        )
-        self.state.save()
-        return {"id": p["id"], "url": p["url"], "action": action}
+            res = self.create_page(title, storage, parent_id)
+            res["action"] = "created"
+        self.add_labels(res["id"], labels or [])
+        return res
+
+    # Real Confluence pages carry their version in get_page(); keep the same shape here.
+    def get_page(self, page_id: str) -> dict:
+        return dict(self.state.data["pages"][page_id])
 
 
 # ---------------------------------------------------------------- demo data

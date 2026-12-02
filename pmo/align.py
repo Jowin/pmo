@@ -1,8 +1,9 @@
 """Alignment checks: is the team working on the right things, in the right way?
 
 Cross-references spec ↔ Jira ↔ check-ins ↔ RAID and produces prioritised,
-actionable findings. ``apply_nudges`` optionally posts one consolidated
-comment per affected Jira issue (rate-limited) and adds an attention label.
+actionable findings. ``stage_nudges`` drafts one consolidated comment per
+affected Jira issue (rate-limited) plus an attention label; nothing is posted
+until the draft is applied.
 """
 
 from __future__ import annotations
@@ -183,17 +184,17 @@ def findings_markdown(findings: list[dict], limit: int | None = None) -> str:
 NUDGE_CATEGORIES = {"readiness", "ownership", "flow", "blocker", "alignment"}
 
 
-def apply_nudges(cfg: Config, store: Store, jira, findings: list[dict], today: date | None = None,
+def stage_nudges(cfg: Config, store: Store, findings: list[dict], draft, today: date | None = None,
                  cooldown_days: int = 3) -> list[str]:
-    """Comment once per issue (at most every ``cooldown_days``) and add the attention label."""
+    """Stage one comment per issue (at most every ``cooldown_days``) plus the attention label into ``draft``."""
     today = today or date.today()
     per_issue: dict[str, list[dict]] = defaultdict(list)
     for f in findings:
         if f["key"] and f["category"] in NUDGE_CATEGORIES:
             per_issue[f["key"]].append(f)
     nudged = store.get_meta("nudged", {}) or {}
-    touched = []
     label = cfg.align.get("attention_label", "pmo-attention")
+    staged = []
     for key, fs in per_issue.items():
         last = nudged.get(key)
         if last and (today - date.fromisoformat(last)).days < cooldown_days:
@@ -201,10 +202,10 @@ def apply_nudges(cfg: Config, store: Store, jira, findings: list[dict], today: d
         if cfg.align.get("comment_on_issues", True):
             body = "**PMO check — this issue needs attention**\n\n" + "\n".join(
                 f"- {f['message']} → _{f['action']}_" for f in fs)
-            jira.add_comment(key, body)
+            draft.jira_comment(key, body)
         if label:
-            jira.add_label(key, label)
-        nudged[key] = today.isoformat()
-        touched.append(key)
-    store.set_meta("nudged", nudged)
-    return touched
+            draft.jira_label(key, label)
+        staged.append(key)
+    if staged:
+        draft.local_nudged(staged, today.isoformat())
+    return staged

@@ -21,11 +21,13 @@ mkdir demo && cd demo
 ../bin/pmo sandbox seed --checkins           # realistic mid-flight project
 ../bin/pmo spec new --brief ../examples/brief.toml --out specs/invites.md
 ../bin/pmo spec lint specs/invites.md
-../bin/pmo backlog push specs/invites.md
+../bin/pmo backlog push specs/invites.md      # creates draft D1 and shows it; nothing written yet
+../bin/pmo drafts apply D1                    # writes it
 ../bin/pmo checkin add --person Grace --done "PHX-24 API" --blockers "PHX-24 waiting on Platform" --confidence 2
 ../bin/pmo kpi
 ../bin/pmo align
-../bin/pmo review --publish                   # "Confluence" pages land in .pmo/pages/*.html
+../bin/pmo review --publish                   # draft D2
+../bin/pmo drafts apply D2                    # "Confluence" pages land in .pmo/pages/*.html
 ```
 
 ## Connect to real Jira + Confluence
@@ -49,7 +51,7 @@ Open this repository in Claude Code and ask in plain language, e.g. *"set up pmo
 | `pmo` | Orchestrator: lifecycle map, daily/weekly routines, routing |
 | `pmo-setup` | Config, credentials, field mapping, `doctor` |
 | `pmo-spec` | Interview → brief → spec → lint loop → publish |
-| `pmo-backlog` | Spec → Jira epics/stories (dry-run, push, trace, baseline) |
+| `pmo-backlog` | Spec → Jira epics/stories (draft, apply, trace, baseline) |
 | `pmo-docs` | Charter, ADR, meeting notes, retro, runbook, release notes → Confluence |
 | `pmo-checkin` | Take check-ins, sync to Jira, chase gaps, digest |
 | `pmo-kpi` | KPI definitions, interpretation, trend, forecast |
@@ -83,6 +85,7 @@ pmo review [--publish] [--dashboard] [--out FILE]
 pmo cycle [--publish] [--dashboard] [--nudge]          # cron/CI routine
 pmo raid add|list|update|publish
 pmo docs new|publish|release-notes
+pmo drafts list|show|apply|discard                      # the only way anything is written
 pmo sandbox seed|move                                   # offline backend only
 ```
 
@@ -91,13 +94,22 @@ Global flags: `--config PATH`, `--today YYYY-MM-DD` (back-date a run). Run `bin/
 ### Automating
 
 ```cron
-# Weekdays 08:30: snapshot KPIs, alignment, status page, nudge stale/blocked issues
+# Weekdays 08:30: snapshot KPIs, run alignment, and prepare a draft (status page + nudges) for review
 30 8 * * 1-5  cd /path/to/project && /path/to/pmo/bin/pmo cycle --publish --dashboard --nudge
 ```
+
+Then `pmo drafts list`, `pmo drafts show D<n>`, `pmo drafts apply D<n>`.
 
 `pmo align --fail-on critical` exits 3, so it can gate a CI job.
 
 ## How it works
+
+- **Drafts first, always.** No command writes to Jira or Confluence directly. Write commands stage a draft in
+  `.pmo/drafts/D<n>-*/` and print it. The draft lists each new issue with its full description, gives a
+  current → proposed diff for each update, the text of every comment, and page content (or a diff against what pmo
+  last published). The `op-NN.md` files can be edited before applying. `pmo drafts apply` refuses to apply if the
+  issue or page changed after the draft was made, or if it would replace a Confluence page pmo didn't create, unless you
+  pass `--force`. It is resumable: completed steps are not repeated.
 
 - **State** lives in `.pmo/pmo.db` (SQLite): check-ins, KPI snapshots, the RAID log, the scope baseline, and spec→Jira / doc→Confluence mappings
   (this is what makes `backlog push` and `publish` idempotent).

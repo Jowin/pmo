@@ -27,25 +27,29 @@ Review the plan against INVEST (Independent, Negotiable, Valuable, Estimable, Sm
 
 Make all changes **in the spec** (it is the source of truth), not in Jira.
 
-## 3. Dry run, confirm, push
+## 3. Draft, show, apply
 
 ```bash
-bin/pmo backlog push specs/<slug>.md --dry-run
-bin/pmo backlog push specs/<slug>.md
+bin/pmo backlog push specs/<slug>.md          # creates draft D<n>; writes nothing to Jira
+bin/pmo drafts show D<n>                      # full preview: each new issue's description, update diffs
+bin/pmo drafts apply D<n>                     # only after the user approves this draft
 ```
 
-Show the dry-run table to the user and get a yes before the real push. What a push does:
+Show the user the draft. Give the summary table, then the full text of a representative story, and **every update diff**
+(updates overwrite text people may have refined in Jira). Wait for an explicit yes. If they want wording changes,
+change the spec and re-push (and discard the old draft), so the spec stays the source of truth. What the push stages:
 - one Epic per `### Epic:` heading, and one Story per `#### FR-n` (`[Won't]` items are skipped)
 - the story description holds the user story, acceptance criteria as a checklist, and a link to the spec
 - labels: `pmo`, `spec-<slug>`, `req-fr-n`, `moscow-<priority>`; points go in the story-points field;
   priority follows `jira.priority_map`
-- a mapping is stored locally, so re-running updates only changed issues and never duplicates them.
-  Jira edits made by hand to generated fields are overwritten on the next push when the spec content changed
+- a mapping is stored locally (on apply), so re-running stages only changed issues and never duplicates them
+- updates replace summary, description and points, and keep labels people added. The preview shows current → proposed.
+  If the issue was edited in Jira after the draft was made, apply refuses; re-push for a fresh draft
 
 ## 4. After the push
 
 ```bash
-bin/pmo spec publish specs/<slug>.md     # annotate the spec page with the Jira keys
+bin/pmo spec publish specs/<slug>.md     # draft: annotate the spec page with the Jira keys (show, then apply)
 bin/pmo backlog trace                    # requirement → key → status → assignee
 bin/pmo kpi baseline --note "Backlog for <spec> agreed"   # only when this is the agreed plan
 ```

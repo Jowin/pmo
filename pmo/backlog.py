@@ -1,9 +1,10 @@
-"""Turn a parsed spec into Jira epics and stories, idempotently.
+"""Turn a parsed spec into Jira epics and stories, idempotently, as a draft.
 
 Each epic/requirement is tracked in the local mappings table
 (kind="jira", local_id="<spec-slug>:<FR-n>" or "<spec-slug>:epic:<epic-slug>"),
-so re-running ``push`` updates existing issues instead of duplicating them and
-only touches issues whose generated content changed.
+so re-running updates existing issues instead of duplicating them and only
+stages issues whose generated content changed. Nothing is written until the
+draft is applied (see pmo.drafts).
 """
 
 from __future__ import annotations
@@ -37,7 +38,11 @@ def plan(spec: Spec) -> dict:
             "no_acceptance": [r.id for r in spec.requirements if not r.acceptance]}
 
 
-def push(cfg: Config, store: Store, jira, spec: Spec, *, dry_run: bool = False) -> list[dict]:
+def stage(cfg: Config, store: Store, jira, spec: Spec, draft) -> list[dict]:
+    """Stage creates/updates for a spec into ``draft`` (a DraftBuilder). Writes nothing.
+
+    Returns one action row per epic/story: create | update | unchanged | missing | skip (Won't).
+    """
     types = cfg.jira["issue_types"]
     base_labels = list(cfg.jira.get("labels", []))
     pmap = cfg.jira.get("priority_map") or {}
@@ -45,7 +50,13 @@ def push(cfg: Config, store: Store, jira, spec: Spec, *, dry_run: bool = False) 
     spec_url = spec_map["url"] if spec_map else None
     actions: list[dict] = []
 
-    epic_keys: dict[str, str] = {}
+    def current(key: str) -> dict | None:
+        try:
+            return jira.get_issue(key)
+        except Exception:
+            return None
+
+    epic_refs: dict[str, str] = {}
     for epic in spec.epics:
         local = f"{spec.slug}:epic:{slugify(epic)}"
         reqs = [r for r in spec.requirements if r.epic == epic]
@@ -55,60 +66,51 @@ def push(cfg: Config, store: Store, jira, spec: Spec, *, dry_run: bool = False) 
         )
         labels = base_labels + [f"spec-{spec.slug}"]
         digest = _h(epic, desc, labels)
+        mapping = {"kind": "jira", "local_id": local, "hash": digest}
         m = store.get_mapping("jira", local)
         if m:
-            epic_keys[epic] = m["remote_id"]
-            if m["hash"] != digest:
-                if not dry_run:
-                    jira.update_issue(m["remote_id"], summary=epic, description_md=desc, labels=labels)
-                    store.set_mapping("jira", local, m["remote_id"], m["url"], digest)
-                actions.append({"action": "update", "kind": "epic", "id": local, "key": m["remote_id"], "summary": epic})
-            else:
-                actions.append({"action": "unchanged", "kind": "epic", "id": local, "key": m["remote_id"], "summary": epic})
+            epic_refs[epic] = m["remote_id"]
+            if m["hash"] == digest:
+                actions.append({"action": "unchanged", "kind": "epic", "key": m["remote_id"], "summary": epic})
+                continue
+            cur = current(m["remote_id"])
+            if cur is None:
+                actions.append({"action": "missing", "kind": "epic", "key": m["remote_id"], "summary": epic})
+                continue
+            draft.jira_update(cur, summary=epic, description_md=desc, labels=labels, mapping=mapping)
+            actions.append({"action": "update", "kind": "epic", "key": m["remote_id"], "summary": epic})
             continue
-        if dry_run:
-            epic_keys[epic] = f"(new epic: {epic})"
-            actions.append({"action": "create", "kind": "epic", "id": local, "key": None, "summary": epic})
-            continue
-        key = jira.create_issue(types["epic"], epic, desc, labels=labels)
-        url = jira.browse_url(key)
-        store.set_mapping("jira", local, key, url, digest)
-        epic_keys[epic] = key
-        if spec_url:
-            try:
-                jira.add_remote_link(key, spec_url, f"Spec: {spec.title}")
-            except Exception:
-                pass
-        actions.append({"action": "create", "kind": "epic", "id": local, "key": key, "summary": epic})
+        link = {"url": spec_url, "title": f"Spec: {spec.title}"} if spec_url else None
+        epic_refs[epic] = draft.jira_create(types["epic"], epic, desc, labels=labels, remote_link=link,
+                                            mapping=mapping)
+        actions.append({"action": "create", "kind": "epic", "key": None, "summary": epic})
 
     for r in spec.requirements:
         local = f"{spec.slug}:{r.id}"
         if r.priority == "Won't":
-            actions.append({"action": "skip (Won't)", "kind": "story", "id": local, "key": None, "summary": r.title})
+            actions.append({"action": "skip (Won't)", "kind": "story", "key": None, "summary": r.title})
             continue
-        summary = f"{r.title}"
         desc = r.story_markdown(spec.title, spec_url)
         labels = base_labels + [f"spec-{spec.slug}", f"req-{r.id.lower()}"]
         if r.priority:
             labels.append(f"moscow-{r.priority.lower().replace(chr(39), '')}")
-        digest = _h(summary, desc, labels, r.points, epic_keys.get(r.epic))
+        parent = epic_refs.get(r.epic)
+        digest = _h(r.title, desc, labels, r.points, r.epic)
+        mapping = {"kind": "jira", "local_id": local, "hash": digest}
         m = store.get_mapping("jira", local)
         if m:
-            if m["hash"] != digest:
-                if not dry_run:
-                    jira.update_issue(m["remote_id"], summary=summary, description_md=desc, labels=labels,
-                                      points=r.points)
-                    store.set_mapping("jira", local, m["remote_id"], m["url"], digest)
-                actions.append({"action": "update", "kind": "story", "id": local, "key": m["remote_id"], "summary": summary})
-            else:
-                actions.append({"action": "unchanged", "kind": "story", "id": local, "key": m["remote_id"], "summary": summary})
+            if m["hash"] == digest:
+                actions.append({"action": "unchanged", "kind": "story", "key": m["remote_id"], "summary": r.title})
+                continue
+            cur = current(m["remote_id"])
+            if cur is None:
+                actions.append({"action": "missing", "kind": "story", "key": m["remote_id"], "summary": r.title})
+                continue
+            draft.jira_update(cur, summary=r.title, description_md=desc, labels=labels, points=r.points,
+                              mapping=mapping)
+            actions.append({"action": "update", "kind": "story", "key": m["remote_id"], "summary": r.title})
             continue
-        if dry_run:
-            actions.append({"action": "create", "kind": "story", "id": local, "key": None, "summary": summary,
-                            "epic": epic_keys.get(r.epic)})
-            continue
-        key = jira.create_issue(types["story"], summary, desc, labels=labels, parent=epic_keys.get(r.epic),
-                                points=r.points, priority=pmap.get(r.priority or ""))
-        store.set_mapping("jira", local, key, jira.browse_url(key), digest)
-        actions.append({"action": "create", "kind": "story", "id": local, "key": key, "summary": summary})
+        draft.jira_create(types["story"], r.title, desc, labels=labels, parent=parent, points=r.points,
+                          priority=pmap.get(r.priority or ""), mapping=mapping)
+        actions.append({"action": "create", "kind": "story", "key": None, "summary": r.title})
     return actions

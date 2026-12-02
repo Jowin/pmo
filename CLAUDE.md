@@ -8,5 +8,8 @@
 - Every issue is normalised by `JiraClient.normalize` (the shape is documented there). The KPI and alignment code use only that shape,
   so new backends must produce it.
 - Tests: `python3 -m unittest discover -s tests -t .`. These include an end-to-end CLI run on the sandbox and a mock Atlassian HTTP server.
-- Commands that write to Jira or Confluence must stay opt-in (`--publish`, `--sync`, `--apply`, `--nudge`, `backlog push` with `--dry-run` available).
+- **Drafts first:** CLI commands never call Jira/Confluence write methods directly. Stage writes with `ctx.draft()` /
+  `DraftBuilder` (`pmo/drafts.py`) and `ctx.finish()`. Only `pmo drafts apply` writes. `tests/test_drafts.py` checks
+  that every write command leaves Jira/Confluence untouched. Agents must show a draft to the user and get explicit approval
+  before `drafts apply`, and never add `--force` on their own.
 - Copilot files under `.github/skills/` and `.github/prompts/` are generated: edit `.claude/skills/` and run `bin/sync-copilot`.
