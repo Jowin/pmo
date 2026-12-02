@@ -45,3 +45,6 @@ checkin_window_days = 5
 [align]
 comment_on_issues = true
 attention_label = "pmo-attention"
+
+[drafts]
+max_age_days = 3                  # older drafts need --force to apply; re-run the command instead

@@ -201,11 +201,34 @@ class JiraClient:
     def add_label(self, key: str, label: str) -> None:
         self.http.put(f"{self.api}/issue/{key}", {"update": {"labels": [{"add": label}]}})
 
-    def add_remote_link(self, key: str, url: str, title: str) -> None:
-        self.http.post(
-            f"{self.api}/issue/{key}/remotelink",
-            {"globalId": url, "object": {"url": url, "title": title}},
-        )
+    def add_remote_link(self, key: str, url: str, title: str, global_id: str | None = None,
+                        relationship: str | None = None) -> None:
+        """Create or update (same globalId = same link) a web link on the issue."""
+        body: dict[str, Any] = {"globalId": global_id or url, "object": {"url": url, "title": title}}
+        if relationship:
+            body["relationship"] = relationship
+        self.http.post(f"{self.api}/issue/{key}/remotelink", body)
+
+    def find_by_global_ids(self, global_ids: list[str]) -> dict[str, str]:
+        """Map remote-link globalIds to the issue keys carrying them.
+
+        pmo marks every issue it creates with a remote link whose globalId identifies the spec item, so the
+        issue can be found again without local state. Uses the JQL function issuesWithRemoteLinksByGlobalId,
+        then reads each hit's links to see which id it carries.
+        """
+        out: dict[str, str] = {}
+        ids = list(dict.fromkeys(global_ids))
+        for i in range(0, len(ids), 50):
+            chunk = ids[i : i + 50]
+            args = ", ".join('"' + g.replace("\\", "\\\\").replace('"', '\\"') + '"' for g in chunk)
+            hits = self.search(f"issue in issuesWithRemoteLinksByGlobalId({args})")
+            wanted = set(chunk)
+            for issue in hits:
+                for link in self.http.get(f"{self.api}/issue/{issue['key']}/remotelink") or []:
+                    g = link.get("globalId")
+                    if g in wanted and g not in out:
+                        out[g] = issue["key"]
+        return out
 
     # ------------------------------------------------------------------ agile
     def sprints(self, state: str = "active,closed") -> list[dict]:

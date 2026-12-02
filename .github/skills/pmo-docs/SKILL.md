@@ -6,7 +6,10 @@ description: Create and publish project documentation to Confluence - project ch
 # Project documentation (Confluence)
 
 Templates live in the CLI. You fill them with real content. Every page is Markdown on disk
-(reviewable, diffable), published by title: re-publishing updates the page in place and bumps the version.
+(reviewable, diffable). Publishing creates a **draft** (`D<n>`) that shows the full page, or the diff against the
+version pmo last published. Nothing reaches Confluence until `bin/pmo drafts apply D<n>`, after the user approves.
+If a page with that title exists but pmo didn't create it, the draft warns that it would be replaced; apply then needs
+`--force`, which you use only if the user explicitly confirms.
 
 | Doc | Create | Notes |
 |---|---|---|
@@ -35,4 +38,4 @@ bin/pmo docs publish docs/<file>.md [--title "..."] [--label team-x]
   (including follow-up Jira tickets).
 - Supported Markdown: headings, lists (nested and `- [ ]` task lists, which become Confluence tasks), tables,
   code fences, links, bold/italic/code, `[[GREEN]]`/`[[AMBER]]`/`[[RED]]` status lozenges.
-- Show the user the Markdown (or a summary of it) before publishing a new page.
+- Always show the user the draft (content or diff) and get a yes before `drafts apply`.

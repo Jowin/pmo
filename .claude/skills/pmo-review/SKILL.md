@@ -39,18 +39,23 @@ bin/pmo raid list [--all]
 
 Every risk, issue and action needs an owner and a date; alignment flags the ones that don't, or that are overdue.
 
-## 4. Publish (after the user approves the text)
+## 4. Publish (draft → show → apply)
 
 ```bash
-bin/pmo docs publish .pmo/reports/draft.md --title "<Project> status report YYYY-MM-DD"
-# or regenerate and publish directly, if no edits were made:
-bin/pmo review --publish --dashboard      # dated report page + a standing "PMO dashboard" page
-bin/pmo raid publish
+bin/pmo docs publish .pmo/reports/draft.md --title "<Project> status report YYYY-MM-DD"   # draft
+# or, if no edits were made to the generated report:
+bin/pmo review --publish --dashboard      # draft: dated report page + standing "PMO dashboard" page
+bin/pmo raid publish                      # draft
+bin/pmo drafts apply D<n>                 # after the user approves each draft
 ```
+
+For pages pmo has published before, the draft shows a diff against the last published version, so point the user
+at what changed since last week.
 
 ## 5. Close the loop
 
 List the recommended actions with their owners, and offer to run `pmo-align` nudges (Jira comments) for the issue-level
 ones. Next week's review compares against this snapshot automatically.
 
-For a fully automated weekly run (e.g. cron or CI): `bin/pmo cycle --publish --dashboard [--nudge]`.
+For a scheduled weekly run (e.g. cron or CI): `bin/pmo cycle --publish --dashboard [--nudge]`. It only prepares a draft;
+review it with `bin/pmo drafts list` / `show`, then apply.

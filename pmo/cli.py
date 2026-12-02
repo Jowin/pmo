@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import ConfigError, load_config, validate
+from .drafts import DraftError
 from .http import HttpError
 from .store import RAID_KINDS, Store
 
@@ -60,6 +61,9 @@ checkin_window_days = 5
 [align]
 comment_on_issues = true
 attention_label = "pmo-attention"
+
+[drafts]
+max_age_days = 3                  # older drafts need --force to apply; re-run the command instead
 """
 
 
@@ -70,6 +74,7 @@ class Ctx:
         self.store = Store(self.cfg.state_dir)
         self.today = date.fromisoformat(args.today) if args.today else date.today()
         self._jira = self._conf = None
+        self.command = "pmo " + " ".join(getattr(args, "_argv", []))
 
     @property
     def jira(self):
@@ -101,12 +106,32 @@ class Ctx:
         except Exception:
             return {}
 
-    def publish(self, title: str, md: str, labels: list[str], mapping_id: str | None = None) -> dict:
-        res = self.require_conf().upsert_page(title, md, labels=labels)
-        if mapping_id:
-            self.store.set_mapping("confluence", mapping_id, res["id"], res["url"])
-        print(f"Confluence page {res['action']}: {title}\n  {res['url']}")
-        return res
+    # ---------------------------------------------------------------- drafts
+    # Nothing in the CLI writes to Jira or Confluence directly: writes are staged
+    # in a draft, shown, and performed only by `pmo drafts apply <id>`.
+    def draft(self, title: str, *supersede: str):
+        """Start a draft. ``supersede`` keys name what it replaces: an older pending draft sharing a key is retired."""
+        from .drafts import DraftBuilder
+
+        return DraftBuilder(self.cfg.state_dir, self.store, title, self.command, set(supersede))
+
+    def stage_page(self, builder, title: str, md: str, labels: list[str], mapping_id: str | None = None) -> None:
+        builder.confluence_page(self.require_conf(), title, md, labels=labels, mapping_id=mapping_id)
+
+    def finish(self, builder, *, brief: bool = False):
+        """Save the draft and show it. Returns the Draft, or None if there was nothing to change."""
+        from .drafts import summary_text
+
+        d = builder.save()
+        if d is None:
+            print("No changes to draft: Jira/Confluence are already up to date.")
+            if getattr(builder, "superseded", None):
+                print(f"(Retired older pending draft(s) {', '.join(builder.superseded)}: they are no longer needed.)")
+            return None
+        if not brief:
+            print((d.path / "preview.md").read_text())
+        print(summary_text(d))
+        return d
 
 
 def out(obj, as_json: bool) -> None:
@@ -247,7 +272,10 @@ def cmd_spec_publish(ctx: Ctx) -> int:
                 m = ctx.store.get_mapping("jira", f"{spec.slug}:{r.id}")
                 if m:
                     lines.append(f"_Jira: [{m['remote_id']}]({m['url']})_")
-    ctx.publish(a.title or f"Spec: {spec.title}", "\n".join(lines), ["pmo", "spec"], f"spec:{spec.slug}")
+    title = a.title or f"Spec: {spec.title}"
+    b = ctx.draft(f"Publish {title}", f"page:spec:{spec.slug}")
+    ctx.stage_page(b, title, "\n".join(lines), ["pmo", "spec"], f"spec:{spec.slug}")
+    ctx.finish(b)
     return 0
 
 
@@ -276,7 +304,7 @@ def cmd_backlog_plan(ctx: Ctx) -> int:
 
 
 def cmd_backlog_push(ctx: Ctx) -> int:
-    from .backlog import push
+    from .backlog import stage
     from .spec import lint_spec, parse_spec
 
     a = ctx.args
@@ -288,13 +316,18 @@ def cmd_backlog_push(ctx: Ctx) -> int:
               f"Run `pmo spec lint {a.file}` or pass --force.")
         return 2
     _register_spec(ctx, spec.slug, a.file)
-    actions = push(ctx.cfg, ctx.store, ctx.jira, spec, dry_run=a.dry_run)
-    for x in actions:
-        print(f"  {x['action']:12} {x['kind']:5} {x['key'] or '':10} {x['summary']}")
+    b = ctx.draft(f"Backlog for spec {spec.title}", f"backlog:{spec.slug}")
+    actions = stage(ctx.cfg, ctx.store, ctx.jira, spec, b)
     created = sum(1 for x in actions if x["action"] == "create")
     updated = sum(1 for x in actions if x["action"] == "update")
-    print(f"{'DRY RUN — ' if a.dry_run else ''}{created} to create, {updated} to update, "
-          f"{len(actions) - created - updated} unchanged/skipped")
+    ctx.finish(b, brief=a.brief)
+    for x in actions:
+        if x["action"] == "missing":
+            print(f"! {x['key']} ({x['summary']}) is mapped but no longer found in Jira — not recreated.")
+    linked = sum(1 for x in actions if x["action"] == "link")
+    print(f"{created} to create, {updated} to update, "
+          + (f"{linked} to link to existing issues, " if linked else "")
+          + f"{len(actions) - created - updated - linked} unchanged/skipped")
     return 0
 
 
@@ -341,12 +374,10 @@ def cmd_checkin_add(ctx: Ctx) -> int:
     if c["blockers"]:
         print(f"  Blocker noted: {c['blockers']}")
     if a.sync and c["issues"]:
+        b = ctx.draft(f"Check-in from {c['person']} {c['day']}")
         for key in c["issues"]:
-            try:
-                ctx.jira.add_comment(key, jira_comment(c))
-                print(f"  ↳ commented on {key}")
-            except HttpError as e:
-                print(f"  ✗ could not comment on {key}: HTTP {e.status}")
+            b.jira_comment(key, jira_comment(c))
+        ctx.finish(b)
     return 0
 
 
@@ -393,7 +424,10 @@ def cmd_checkin_digest(ctx: Ctx) -> int:
     print(md)
     if a.publish:
         monday = ctx.today - timedelta(days=ctx.today.weekday())
-        ctx.publish(f"{ctx.cfg.project['name']} check-ins — week of {monday.isoformat()}", md, ["pmo", "checkin"])
+        title = f"{ctx.cfg.project['name']} check-ins — week of {monday.isoformat()}"
+        b = ctx.draft(f"Publish {title}", f"page:checkins:{monday.isoformat()}")
+        ctx.stage_page(b, title, md, ["pmo", "checkin"], f"checkins:{monday.isoformat()}")
+        ctx.finish(b)
     return 0
 
 
@@ -484,7 +518,7 @@ def cmd_kpi_trend(ctx: Ctx) -> int:
 
 
 def cmd_align(ctx: Ctx) -> int:
-    from .align import SEV_ORDER, apply_nudges, check, findings_markdown
+    from .align import SEV_ORDER, check, findings_markdown, stage_nudges
 
     a = ctx.args
     m, issues, checkins = _compute(ctx, with_velocity=False)
@@ -494,8 +528,10 @@ def cmd_align(ctx: Ctx) -> int:
     else:
         print(findings_markdown(findings))
     if a.apply:
-        touched = apply_nudges(ctx.cfg, ctx.store, ctx.jira, findings, ctx.today)
-        print(f"\nNudged {len(touched)} issue(s): {', '.join(touched) or '—'}")
+        b = ctx.draft(f"Alignment nudges {ctx.today.isoformat()}", "nudges")
+        stage_nudges(ctx.cfg, ctx.store, findings, b, ctx.today)
+        print()
+        ctx.finish(b)
     if a.fail_on:
         worst = min((SEV_ORDER[f["severity"]] for f in findings), default=99)
         if worst <= SEV_ORDER[a.fail_on]:
@@ -503,7 +539,7 @@ def cmd_align(ctx: Ctx) -> int:
     return 0
 
 
-def cmd_review(ctx: Ctx) -> int:
+def _build_review(ctx: Ctx):
     from .align import check
     from .report import status_report
 
@@ -520,34 +556,49 @@ def cmd_review(ctx: Ctx) -> int:
     dest = Path(a.out) if a.out else ctx.cfg.state_dir / "reports" / f"status-{ctx.today.isoformat()}.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(md)
-    if not a.quiet:
-        print(md)
-    print(f"\nReport written to {dest}", file=sys.stderr)
+    print(f"Report written to {dest}", file=sys.stderr)
+    return md, findings
+
+
+def _stage_report_pages(ctx: Ctx, b, md: str) -> None:
+    name = ctx.cfg.project["name"]
+    ctx.stage_page(b, f"{name} status report {ctx.today.isoformat()}", md, ["pmo", "status-report"],
+                   f"report:{ctx.today.isoformat()}")
+    if ctx.args.dashboard:
+        ctx.stage_page(b, f"{name} — PMO dashboard", md, ["pmo", "dashboard"], "dashboard")
+
+
+def cmd_review(ctx: Ctx) -> int:
+    a = ctx.args
+    md, _ = _build_review(ctx)
     if a.publish:
-        ctx.publish(f"{ctx.cfg.project['name']} status report {ctx.today.isoformat()}", md,
-                    ["pmo", "status-report"], f"report:{ctx.today.isoformat()}")
-        if a.dashboard:
-            ctx.publish(f"{ctx.cfg.project['name']} — PMO dashboard", md, ["pmo", "dashboard"], "dashboard")
+        b = ctx.draft(f"Status report {ctx.today.isoformat()}", "report")
+        _stage_report_pages(ctx, b, md)
+        ctx.finish(b, brief=a.quiet)  # the preview contains the full report
+    elif not a.quiet:
+        print(md)
     return 0
 
 
 def cmd_cycle(ctx: Ctx) -> int:
-    """The routine: snapshot KPIs, run alignment (optionally nudge), write/publish the report."""
-    ctx.args.no_snapshot = False
-    ctx.args.out = None
-    ctx.args.quiet = True
-    rc = cmd_review(ctx)
-    if ctx.args.nudge:
-        from .align import apply_nudges, check
+    """The routine: snapshot KPIs, run alignment, write the report, and stage a draft of any Jira/Confluence writes."""
+    from .align import stage_nudges
 
-        m, issues, checkins = _compute(ctx, with_velocity=False)
-        touched = apply_nudges(ctx.cfg, ctx.store, ctx.jira, check(ctx.cfg, ctx.store, issues, checkins, m, ctx.today),
-                               ctx.today)
-        print(f"Nudged {len(touched)} issue(s): {', '.join(touched) or '—'}")
+    a = ctx.args
+    a.no_snapshot, a.out = False, None
+    md, findings = _build_review(ctx)
+    if a.publish or a.nudge:
+        b = ctx.draft(f"PMO cycle {ctx.today.isoformat()}", *(["report"] if a.publish else []),
+                      *(["nudges"] if a.nudge else []))
+        if a.publish:
+            _stage_report_pages(ctx, b, md)
+        if a.nudge:
+            stage_nudges(ctx.cfg, ctx.store, findings, b, ctx.today)
+        ctx.finish(b, brief=True)
     snap = ctx.store.snapshots(1)[-1]
     print(f"Overall {snap['overall']} | {snap['pct_complete']}% complete | forecast P85 {snap['forecast_p85']} | "
           f"blocked {snap['blocked']}")
-    return rc
+    return 0
 
 
 # ============================================================================ RAID
@@ -585,7 +636,9 @@ def cmd_raid_publish(ctx: Ctx) -> int:
         rows = ctx.store.raid(kind=kind, status=None)
         if rows:
             parts += ["", f"## {kind.capitalize()}s", "", raid_markdown(rows)]
-    ctx.publish(f"{ctx.cfg.project['name']} RAID log", "\n".join(parts), ["pmo", "raid"], "raid")
+    b = ctx.draft("Publish RAID log", "page:raid")
+    ctx.stage_page(b, f"{ctx.cfg.project['name']} RAID log", "\n".join(parts), ["pmo", "raid"], "raid")
+    ctx.finish(b)
     return 0
 
 
@@ -612,7 +665,9 @@ def cmd_docs_publish(ctx: Ctx) -> int:
     a = ctx.args
     md = Path(a.file).read_text()
     title = a.title or next((l[2:].strip() for l in md.splitlines() if l.startswith("# ")), Path(a.file).stem)
-    ctx.publish(title, md, ["pmo"] + (a.label or []), f"doc:{Path(a.file).as_posix()}")
+    b = ctx.draft(f"Publish {title}", f"page:doc:{Path(a.file).as_posix()}")
+    ctx.stage_page(b, title, md, ["pmo"] + (a.label or []), f"doc:{Path(a.file).as_posix()}")
+    ctx.finish(b)
     return 0
 
 
@@ -624,8 +679,73 @@ def cmd_docs_release_notes(ctx: Ctx) -> int:
     md = release_notes(ctx.cfg, ctx.issues(), since, ctx.today.isoformat(), a.title or "")
     print(md)
     if a.publish:
-        ctx.publish(a.title or f"{ctx.cfg.project['name']} release notes {ctx.today.isoformat()}", md,
-                    ["pmo", "release-notes"])
+        title = a.title or f"{ctx.cfg.project['name']} release notes {ctx.today.isoformat()}"
+        b = ctx.draft(f"Publish {title}", f"page:release-notes:{title}")
+        ctx.stage_page(b, title, md, ["pmo", "release-notes"], f"release-notes:{title}")
+        print()
+        ctx.finish(b, brief=True)  # notes were printed above
+    return 0
+
+
+# ============================================================================ drafts
+
+
+def cmd_drafts_list(ctx: Ctx) -> int:
+    from .drafts import describe, list_drafts
+
+    max_age = ctx.cfg.data["drafts"]["max_age_days"]
+    rows = list_drafts(ctx.cfg.state_dir)
+    if not ctx.args.all:
+        rows = [d for d in rows if d.data["status"] in ("pending", "partial")]
+    if not rows:
+        print("No pending drafts." if not ctx.args.all else "No drafts.")
+        return 0
+    for d in rows:
+        kinds = sorted({describe(o)[0].split(":")[0] for o in d.ops})
+        print(f"{d.id:5} {d.display_status(max_age):10} {d.age_days():4.1f}d  {d.data['title']}  "
+              f"({len(d.ops)} change(s): {'; '.join(kinds)[:80]})")
+    if any(d.expired(max_age) for d in rows):
+        print(f"\nExpired drafts are older than {max_age:g} days: re-run their command for a fresh draft.")
+    return 0
+
+
+def cmd_drafts_show(ctx: Ctx) -> int:
+    from .drafts import load_draft
+
+    d = load_draft(ctx.cfg.state_dir, ctx.args.id)
+    print(d.write_preview().read_text())
+    return 0
+
+
+def cmd_drafts_apply(ctx: Ctx) -> int:
+    from .drafts import apply, load_draft
+
+    d = load_draft(ctx.cfg.state_dir, ctx.args.id)
+    print(f"Applying draft {d.id}: {d.data['title']}")
+    ok = apply(d, jira=ctx.jira, conf=ctx.conf, store=ctx.store, state_dir=ctx.cfg.state_dir, force=ctx.args.force,
+               max_age_days=ctx.cfg.data["drafts"]["max_age_days"])
+    if ok:
+        print(f"Draft {d.id} applied.")
+        return 0
+    print(f"Draft {d.id} stopped at a failure. Fix it, then re-run `pmo drafts apply {d.id}` to continue "
+          "(completed changes are not repeated).")
+    return 4
+
+
+def cmd_drafts_purge(ctx: Ctx) -> int:
+    from .drafts import purge
+
+    n = purge(ctx.cfg.state_dir, ctx.args.days)
+    print(f"Removed {n} applied/discarded/superseded draft folder(s) older than {ctx.args.days} days.")
+    return 0
+
+
+def cmd_drafts_discard(ctx: Ctx) -> int:
+    from .drafts import discard, load_draft
+
+    d = load_draft(ctx.cfg.state_dir, ctx.args.id)
+    discard(d)
+    print(f"Draft {d.id} discarded. Nothing was written.")
     return 0
 
 
@@ -713,9 +833,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = bp.add_parser("plan", help="preview epics/stories derived from a spec")
     s.add_argument("file")
     s.add_argument("--json", action="store_true")
-    s = bp.add_parser("push", help="create/update Jira issues from a spec (idempotent)")
+    s = bp.add_parser("push", help="draft Jira creates/updates from a spec (apply with `pmo drafts apply`)")
     s.add_argument("file")
-    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--brief", action="store_true", help="print only the change summary, not every description")
     s.add_argument("--force", action="store_true", help="push even if the spec lint is not ready")
     bp.add_parser("trace", help="requirement → Jira → status traceability")
 
@@ -730,7 +850,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--day", help="YYYY-MM-DD (default today)")
     s.add_argument("--file", help="parse a free-form check-in from a file")
     s.add_argument("--stdin", action="store_true", help="parse a free-form check-in from stdin")
-    s.add_argument("--sync", action="store_true", help="comment the check-in on referenced Jira issues")
+    s.add_argument("--sync", action="store_true", help="draft a comment on each referenced Jira issue")
     s = cp.add_parser("list")
     s.add_argument("--days", type=int, default=7)
     s.add_argument("--person")
@@ -739,7 +859,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--today-only", action="store_true")
     s = cp.add_parser("digest", help="team digest (optionally publish to Confluence)")
     s.add_argument("--days", type=int, default=7)
-    s.add_argument("--publish", action="store_true")
+    s.add_argument("--publish", action="store_true", help="draft the Confluence page (apply with `pmo drafts apply`)")
 
     # kpi
     s = sub.add_parser("kpi", help="compute KPIs (subcommands: baseline, trend)")
@@ -753,20 +873,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("align", help="alignment checks across spec, Jira, check-ins and RAID")
     s.add_argument("--json", action="store_true")
-    s.add_argument("--apply", action="store_true", help="comment on + label affected Jira issues")
+    s.add_argument("--apply", action="store_true", help="draft comments + labels on affected Jira issues")
     s.add_argument("--fail-on", choices=["critical", "high", "medium", "low"], help="exit 3 if findings at/above")
 
     s = sub.add_parser("review", help="full progress review → status report")
-    s.add_argument("--publish", action="store_true", help="publish to Confluence")
-    s.add_argument("--dashboard", action="store_true", help="also overwrite a standing dashboard page")
+    s.add_argument("--publish", action="store_true", help="draft the Confluence page(s)")
+    s.add_argument("--dashboard", action="store_true", help="also draft an update to a standing dashboard page")
     s.add_argument("--out", help="write the report here (default .pmo/reports/status-<date>.md)")
     s.add_argument("--no-snapshot", action="store_true")
     s.add_argument("--quiet", action="store_true")
 
     s = sub.add_parser("cycle", help="routine run: snapshot + align + report (cron-friendly)")
-    s.add_argument("--publish", action="store_true")
+    s.add_argument("--publish", action="store_true", help="draft the Confluence page (apply with `pmo drafts apply`)")
     s.add_argument("--dashboard", action="store_true")
-    s.add_argument("--nudge", action="store_true", help="comment on/label issues that need attention")
+    s.add_argument("--nudge", action="store_true", help="draft comments/labels on issues that need attention")
 
     rp = sub.add_parser("raid", help="risks, assumptions, issues, dependencies, decisions, actions").add_subparsers(
         dest="raid_cmd", required=True)
@@ -803,7 +923,23 @@ def build_parser() -> argparse.ArgumentParser:
     s = dp.add_parser("release-notes", help="release notes from Jira items completed in a period")
     s.add_argument("--since")
     s.add_argument("--title")
-    s.add_argument("--publish", action="store_true")
+    s.add_argument("--publish", action="store_true", help="draft the Confluence page (apply with `pmo drafts apply`)")
+
+    dr = sub.add_parser("drafts", help="review and apply staged Jira/Confluence changes").add_subparsers(
+        dest="drafts_cmd", required=True)
+    s = dr.add_parser("list", help="pending drafts")
+    s.add_argument("--all", action="store_true", help="include applied and discarded drafts")
+    s = dr.add_parser("show", help="full preview: content, diffs, targets")
+    s.add_argument("id")
+    s = dr.add_parser("apply", help="write the draft to Jira/Confluence")
+    s.add_argument("id")
+    s.add_argument("--force", action="store_true",
+                   help="apply even if the draft is expired, the target changed since drafting, "
+                        "or the page was not published by pmo")
+    s = dr.add_parser("discard", help="drop a draft without writing anything")
+    s.add_argument("id")
+    s = dr.add_parser("purge", help="delete old applied/discarded/superseded draft folders")
+    s.add_argument("--days", type=int, default=30)
 
     sb = sub.add_parser("sandbox", help="offline sandbox (backend = local)").add_subparsers(dest="sandbox_cmd",
                                                                                            required=True)
@@ -829,12 +965,17 @@ DISPATCH = {
     ("raid", "publish"): cmd_raid_publish,
     ("docs", "new"): cmd_docs_new, ("docs", "publish"): cmd_docs_publish,
     ("docs", "release-notes"): cmd_docs_release_notes,
+    ("drafts", "list"): cmd_drafts_list, ("drafts", "show"): cmd_drafts_show,
+    ("drafts", "apply"): cmd_drafts_apply, ("drafts", "discard"): cmd_drafts_discard,
+    ("drafts", "purge"): cmd_drafts_purge,
     ("sandbox", "seed"): cmd_sandbox, ("sandbox", "move"): cmd_sandbox,
 }
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     args = build_parser().parse_args(argv)
+    args._argv = argv
     if args.cmd == "init":
         return cmd_init(args)
     sub = getattr(args, f"{args.cmd}_cmd", None)
@@ -856,6 +997,9 @@ def main(argv: list[str] | None = None) -> int:
         if e.status in (401, 403):
             print("Check your credentials env vars and permissions (`pmo doctor`).", file=sys.stderr)
         return 1
+    except DraftError as e:
+        print(f"Draft error: {e}", file=sys.stderr)
+        return 4
     except FileNotFoundError as e:
         print(f"File not found: {e.filename}", file=sys.stderr)
         return 1

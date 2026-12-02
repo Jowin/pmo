@@ -36,7 +36,8 @@ Confidence: 3
 TXT
 ```
 
-Add `--sync` to post the check-in as a comment on each mentioned Jira issue, after confirming with the user.
+Add `--sync` to also **draft** a comment on each mentioned Jira issue. The check-in itself is saved locally right away;
+the comments are posted only after you show the user the draft and they approve `bin/pmo drafts apply D<n>`.
 Use `--day YYYY-MM-DD` to back-fill a missed day.
 
 ## After recording: act on it
@@ -52,7 +53,7 @@ Use `--day YYYY-MM-DD` to back-fill a missed day.
 bin/pmo checkin missing --today-only     # who still owes today's check-in
 bin/pmo checkin missing                  # gaps over the window (kpi.checkin_window_days)
 bin/pmo checkin digest --days 7          # team table, open blockers, gaps
-bin/pmo checkin digest --days 7 --publish
+bin/pmo checkin digest --days 7 --publish     # draft of the Confluence page; show, then apply
 ```
 
 Draft friendly reminder messages for the people who are missing, for the user to send; this tool doesn't send messages.

@@ -55,7 +55,8 @@ split, the milestones vs. the target date, and the open questions. Get explicit 
 ## 5. Publish and hand off
 
 ```bash
-bin/pmo spec publish specs/<slug>.md     # creates/updates the Confluence page; registers the spec for traceability
+bin/pmo spec publish specs/<slug>.md     # drafts the Confluence page; registers the spec for traceability
+bin/pmo drafts apply D<n>                # after the user approves the draft
 ```
 
 Then hand off to the `pmo-backlog` skill. After the backlog is pushed, re-run `spec publish` so the page shows the
@@ -63,5 +64,5 @@ Jira keys next to each requirement.
 
 ## Changing a spec later
 
-Edit the Markdown, then `lint` → `publish` → `backlog push --dry-run` → `backlog push`. Never renumber
+Edit the Markdown, then `lint` → `publish` (draft) → `backlog push` (draft) → show both → `drafts apply`. Never renumber
 existing FR ids: they are the link to Jira. Add new ones at the end, and mark dropped ones `[Won't]`.
