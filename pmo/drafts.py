@@ -10,8 +10,10 @@ Commands never write to Jira or Confluence directly. They build a draft:
 `pmo drafts apply D<n>` performs the operations. Before overwriting anything it checks
 that the target has not changed since the draft was made (Jira `updated`, Confluence
 page version) and refuses Confluence pages that pmo did not publish, unless --force.
-Before creating a Jira issue it searches for one pmo already created for the same
-spec item (by label) and links to it instead. Applying is resumable: completed
+Issues pmo creates for spec items carry an *identity link*: a remote (web) link back
+to the spec requirement whose globalId (e.g. ``pmo:PHX:invites:FR-1``) names the item.
+Before creating an issue, apply searches Jira for that globalId and links to an
+existing issue instead of creating a duplicate. Applying is resumable: completed
 operations are skipped on re-run.
 
 Drafts go stale: a new draft supersedes older pending drafts with an overlapping
@@ -32,6 +34,8 @@ from typing import Any
 from .markup import md_to_storage
 from .store import Store
 
+# Labels pmo manages on updates. "req-"/"pmo-epic-" were identity labels in earlier versions; listing them
+# here removes them from old issues on their next update.
 PMO_LABEL_PREFIXES = ("spec-", "req-", "moscow-", "pmo-epic-")
 OPEN_STATUSES = ("pending", "partial")
 
@@ -85,13 +89,12 @@ class DraftBuilder:
     # ------------------------------------------------------------------ Jira
     def jira_create(self, issue_type: str, summary: str, description_md: str, *, labels: list[str],
                     parent: str | None = None, points: float | None = None, priority: str | None = None,
-                    remote_link: dict | None = None, mapping: dict | None = None,
-                    dedupe: dict | None = None) -> str:
-        """``dedupe`` = {"project": KEY, "labels": [...]}: at apply time, link to an existing issue carrying all
-        these labels instead of creating a duplicate."""
+                    mapping: dict | None = None, identity: dict | None = None) -> str:
+        """``identity`` = {"global_id", "url", "title"}: the remote link that marks the issue as pmo's. At apply
+        time an existing issue carrying that globalId is linked instead of creating a duplicate."""
         return self._add({"op": "jira.create", "issue_type": issue_type, "summary": summary, "labels": labels,
-                          "parent": parent, "points": points, "priority": priority, "remote_link": remote_link,
-                          "mapping": mapping, "dedupe": dedupe}, description_md)
+                          "parent": parent, "points": points, "priority": priority, "mapping": mapping,
+                          "identity": identity}, description_md)
 
     def jira_link(self, existing: dict, mapping: dict, reason: str) -> str:
         """Record (locally) that a spec item already exists in Jira as ``existing``. No Jira write."""
@@ -99,7 +102,8 @@ class DraftBuilder:
                           "mapping": mapping, "reason": reason})
 
     def jira_update(self, current: dict, *, summary: str | None = None, description_md: str | None = None,
-                    labels: list[str] | None = None, points: float | None = None, mapping: dict | None = None) -> str:
+                    labels: list[str] | None = None, points: float | None = None, mapping: dict | None = None,
+                    identity: dict | None = None) -> str:
         """Stage a field update. ``current`` is the normalised issue as it is now."""
         if labels is not None:
             # Keep labels people added; only replace the ones pmo owns.
@@ -107,6 +111,7 @@ class DraftBuilder:
             labels = keep + labels
         return self._add({"op": "jira.update", "key": current["key"], "summary": summary, "labels": labels,
                           "points": points, "expect_updated": current.get("updated"), "mapping": mapping,
+                          "identity": identity,
                           "current": {k: current.get(k) for k in ("summary", "labels", "points", "description")}},
                          description_md)
 
@@ -313,11 +318,11 @@ def render_preview(draft: Draft) -> str:
                     f"- Labels: {', '.join(o['labels']) or '—'}",
                     f"- Points: {o['points'] if o['points'] is not None else '—'}",
                     f"- Priority: {o['priority'] or '(project default)'}"]
-            if o.get("remote_link"):
-                out.append(f"- Link: {o['remote_link']['url']}")
-            if o.get("dedupe"):
-                out.append(f"- Duplicate guard: just before creating, Jira is searched for an issue with labels "
-                           f"{', '.join(o['dedupe']['labels'])}; if one exists it is linked instead of created.")
+            if o.get("identity"):
+                idn = o["identity"]
+                out += [f"- Spec link: “{idn['title']}” → {idn['url']}",
+                        f"- Duplicate guard: just before creating, Jira is searched for an issue whose links carry id "
+                        f"`{idn['global_id']}`; if one exists it is linked instead of created."]
             out += ["", f"Description (`{o['body_file']}`):", "", _fence(body or "")]
         elif k == "jira.update":
             cur = o["current"]
@@ -334,6 +339,9 @@ def render_preview(draft: Draft) -> str:
             if body is not None:
                 out += ["", f"Description (`{o['body_file']}`), current → proposed:", "",
                         _diff(cur.get("description") or "", body, f"{o['key']} (current)", "proposed")]
+            if o.get("identity"):
+                out.append(f"\nSpec link set/refreshed: “{o['identity']['title']}” → {o['identity']['url']} "
+                           f"(id `{o['identity']['global_id']}`).")
             out.append(f"\n_Drafted against Jira `updated` = {o['expect_updated']}; apply refuses if it changed._")
         elif k == "jira.comment":
             out += [f"Comment (`{o['body_file']}`):", "", _fence(body or "")]
@@ -431,32 +439,33 @@ def _apply_op(o: dict, draft: Draft, *, jira, conf, store: Store, state_dir: Pat
     k = o["op"]
     body = draft.body(o)
     if k == "jira.create":
-        if o.get("dedupe"):
-            dd = o["dedupe"]
-            jql = f'project = "{dd["project"]}" AND ' + " AND ".join(f'labels = "{l}"' for l in dd["labels"])
-            found = jira.search(jql, limit=5)
+        idn = o.get("identity")
+        key = o.get("created_key")  # set if an earlier attempt created the issue but failed afterwards
+        if idn and not key:
+            found = jira.find_by_global_ids([idn["global_id"]]).get(idn["global_id"])
             if found:
-                key = found[0]["key"]
                 if o.get("mapping"):
                     m = o["mapping"]
-                    store.set_mapping(m["kind"], m["local_id"], key, jira.browse_url(key), "")
-                return {"key": key, "url": jira.browse_url(key), "linked_existing": True}
-        parent = o["parent"]
-        if isinstance(parent, str) and parent.startswith("@"):
-            parent = (draft.ops[int(parent[1:]) - 1].get("result") or {}).get("key")
-            if not parent:
-                raise DraftError("parent epic was not created")
-        key = jira.create_issue(o["issue_type"], o["summary"], body or "", labels=o["labels"], parent=parent,
-                                points=o["points"], priority=o["priority"])
+                    store.set_mapping(m["kind"], m["local_id"], found, jira.browse_url(found), "")
+                return {"key": found, "url": jira.browse_url(found), "linked_existing": True}
+        if not key:
+            parent = o["parent"]
+            if isinstance(parent, str) and parent.startswith("@"):
+                parent = (draft.ops[int(parent[1:]) - 1].get("result") or {}).get("key")
+                if not parent:
+                    raise DraftError("parent epic was not created")
+            key = jira.create_issue(o["issue_type"], o["summary"], body or "", labels=o["labels"], parent=parent,
+                                    points=o["points"], priority=o["priority"])
+            o["created_key"] = key
+            draft.save()  # never create twice, even if the identity link below fails
         url = jira.browse_url(key)
+        if idn:
+            # Required, not best-effort: without it the issue can't be recognised later. On failure the op stays
+            # retryable and the retry only re-adds the link.
+            jira.add_remote_link(key, idn["url"], idn["title"], idn["global_id"], "specified by")
         if o.get("mapping"):
             m = o["mapping"]
             store.set_mapping(m["kind"], m["local_id"], key, url, m.get("hash", ""))
-        if o.get("remote_link"):
-            try:
-                jira.add_remote_link(key, o["remote_link"]["url"], o["remote_link"]["title"])
-            except Exception:
-                pass
         return {"key": key, "url": url}
     if k == "jira.update":
         current = jira.get_issue(o["key"])
@@ -465,6 +474,9 @@ def _apply_op(o: dict, draft: Draft, *, jira, conf, store: Store, state_dir: Pat
                              f"({o['expect_updated']} → {current.get('updated')}). Re-run the command for a fresh "
                              "draft, or apply with --force to overwrite.")
         jira.update_issue(o["key"], summary=o["summary"], description_md=body, labels=o["labels"], points=o["points"])
+        if o.get("identity"):
+            idn = o["identity"]
+            jira.add_remote_link(o["key"], idn["url"], idn["title"], idn["global_id"], "specified by")
         if o.get("mapping"):
             m = o["mapping"]
             store.set_mapping(m["kind"], m["local_id"], o["key"], jira.browse_url(o["key"]), m.get("hash", ""))

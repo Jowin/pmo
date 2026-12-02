@@ -38,6 +38,8 @@ class Mock(BaseHTTPRequestHandler):
             return self._send(200, {"displayName": "Tester", "accountId": "1"})
         if p.startswith("/rest/api/3/status"):
             return self._send(200, [{"name": "In Progress", "statusCategory": {"key": "indeterminate"}}])
+        if p == "/rest/api/3/issue/T-5/remotelink":
+            return self._send(200, [{"globalId": "other"}, {"globalId": "pmo:T:s:FR-1"}])
         if p.startswith("/wiki/api/v2/spaces"):
             return self._send(200, {"results": [{"id": 99}]})
         if p.startswith("/wiki/api/v2/pages?"):
@@ -49,6 +51,8 @@ class Mock(BaseHTTPRequestHandler):
         b = self._body()
         Mock.calls.append(("POST", self.path, b, self.headers.get("Authorization")))
         if self.path == "/rest/api/3/search/jql":
+            if "issuesWithRemoteLinksByGlobalId" in b["jql"]:
+                return self._send(200, {"issues": [_raw("T-5")], "isLast": True})
             if not b.get("nextPageToken"):
                 return self._send(200, {"issues": [_raw("T-1")], "nextPageToken": "p2"})
             return self._send(200, {"issues": [_raw("T-2", done=True)], "isLast": True})
@@ -132,6 +136,18 @@ class AtlassianClientTest(unittest.TestCase):
         self.assertEqual(f["description"]["type"], "doc")
         self.assertEqual(f["labels"], ["a-b"])
         self.assertEqual(f["customfield_10016"], 5)
+
+    def test_identity_links_find_and_set(self):
+        j = JiraClient(self.cfg)
+        found = j.find_by_global_ids(["pmo:T:s:FR-1", "pmo:T:s:FR-2"])
+        self.assertEqual(found, {"pmo:T:s:FR-1": "T-5"})
+        jql = [c for c in Mock.calls if c[1] == "/rest/api/3/search/jql"][0][2]["jql"]
+        self.assertEqual(jql, 'issue in issuesWithRemoteLinksByGlobalId("pmo:T:s:FR-1", "pmo:T:s:FR-2")')
+        j.add_remote_link("T-5", "https://wiki/spec#fr-1", "Spec — FR-1", "pmo:T:s:FR-1", "specified by")
+        body = Mock.calls[-1][2]
+        self.assertEqual(body["globalId"], "pmo:T:s:FR-1")
+        self.assertEqual(body["relationship"], "specified by")
+        self.assertEqual(body["object"]["url"], "https://wiki/spec#fr-1")
 
     def test_confluence_upsert_creates_then_updates(self):
         c = ConfluenceClient(self.cfg)

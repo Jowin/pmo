@@ -154,10 +154,21 @@ class DraftSafety(unittest.TestCase):
         self.assertIn("days old", outp)
         self.assertEqual(run("drafts", "apply", "D1", "--force")[0], 0)
 
+    def test_issues_carry_identity_links_not_identity_labels(self):
+        run("backlog", "push", "spec.md")
+        run("drafts", "apply", "D1")
+        s = sandbox()
+        story = next(i for i in s["issues"].values() if i["summary"] == "Invite by email")
+        self.assertFalse([l for l in story["labels"] if l.startswith(("req-", "pmo-epic-"))])
+        links = s["links"][story["key"]]
+        self.assertEqual([l["globalId"] for l in links], ["pmo:DEM:self-serve-team-invitations:FR-1"])
+
     def test_lost_local_state_links_existing_issues_instead_of_duplicating(self):
         run("backlog", "push", "spec.md")
         run("drafts", "apply", "D1")
         n_issues = len(sandbox()["issues"])
+        # Someone strips every label: identity must not depend on labels.
+        patch_sandbox(lambda d: [i.update(labels=[]) for i in d["issues"].values()])
         import sqlite3
         db = sqlite3.connect(".pmo/pmo.db")
         db.execute("DELETE FROM mappings WHERE kind = 'jira'")  # e.g. a new laptop or CI container
@@ -188,6 +199,35 @@ class DraftSafety(unittest.TestCase):
         self.assertEqual(rc, 0, outp)
         self.assertIn("already existed in Jira", outp)
         self.assertEqual(len(sandbox()["issues"]), n_issues)
+
+
+    def test_retry_after_identity_link_failure_does_not_create_twice(self):
+        from pmo.drafts import apply, load_draft
+        from pmo.sandbox import LocalJira
+        from pmo.store import Store
+
+        run("backlog", "push", "spec.md")
+        cfg = load_config()
+        jira = LocalJira(cfg)
+        store = Store(cfg.state_dir)
+        real = jira.add_remote_link
+        calls = {"n": 0}
+
+        def flaky(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 3:  # fails right after the first story is created
+                raise RuntimeError("network blip")
+            return real(*a, **k)
+
+        jira.add_remote_link = flaky
+        d = load_draft(cfg.state_dir, "D1")
+        self.assertFalse(apply(d, jira=jira, conf=None, store=store, state_dir=cfg.state_dir, log=lambda *_: None))
+        n = len(jira.issues)
+        self.assertTrue(apply(load_draft(cfg.state_dir, "D1"), jira=jira, conf=None, store=store,
+                              state_dir=cfg.state_dir, log=lambda *_: None))
+        self.assertEqual(len(jira.issues), n + 3)  # the 3 remaining stories; the failed one was not re-created
+        self.assertEqual(len(jira.state.data["links"]), 6)
+        store.close()
 
 
 if __name__ == "__main__":

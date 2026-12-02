@@ -123,9 +123,22 @@ class LocalJira:
             self.issues[key]["labels"].append(label)
             self.state.save()
 
-    def add_remote_link(self, key: str, url: str, title: str) -> None:
-        self.state.data["links"].setdefault(key, []).append({"url": url, "title": title})
+    def add_remote_link(self, key: str, url: str, title: str, global_id: str | None = None,
+                        relationship: str | None = None) -> None:
+        links = self.state.data["links"].setdefault(key, [])
+        gid = global_id or url
+        links[:] = [l for l in links if l.get("globalId", l.get("url")) != gid]  # same globalId = update
+        links.append({"globalId": gid, "url": url, "title": title, "relationship": relationship})
         self.state.save()
+
+    def find_by_global_ids(self, global_ids: list[str]) -> dict[str, str]:
+        wanted, out = set(global_ids), {}
+        for key, links in self.state.data["links"].items():
+            for l in links:
+                g = l.get("globalId")
+                if g in wanted and g not in out and key in self.issues:
+                    out[g] = key
+        return out
 
     def sprints(self, state: str = "active,closed") -> list[dict]:
         return []

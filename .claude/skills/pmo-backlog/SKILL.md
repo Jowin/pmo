@@ -42,13 +42,15 @@ Show the user the draft. Give the summary table, then the full text of a represe
 change the spec and re-push (and discard the old draft), so the spec stays the source of truth. What the push stages:
 - one Epic per `### Epic:` heading, and one Story per `#### FR-n` (`[Won't]` items are skipped)
 - the story description holds the user story, acceptance criteria as a checklist, and a link to the spec
-- labels: `pmo`, `spec-<slug>`, `req-fr-n`, `moscow-<priority>`; points go in the story-points field;
-  priority follows `jira.priority_map`
+- labels: `pmo`, `spec-<slug>`, `moscow-<priority>` (for filtering only; nothing depends on them); points go in the
+  story-points field; priority follows `jira.priority_map`
+- a **spec link** on every issue (Jira "Web links": “Spec … — FR-n …”), pointing at the spec page. It carries a fixed id,
+  `pmo:<PROJECT>:<spec-slug>:FR-n` (epics `…:epic:<name>`), which is how pmo recognises its issues
 - a mapping is stored locally (on apply), so re-running stages only changed issues
-- **no duplicates even without that local record** (new laptop, teammate's machine, CI): issues pmo created carry
-  `spec-<slug>` plus `req-fr-n` (stories) or `pmo-epic-<name>` (epics) labels. Before drafting a create, pmo searches Jira for
-  them and drafts a "link to existing issue" instead. It searches again at apply time, just before each create.
-  Don't remove those labels in Jira. If a draft shows links, apply it, then push again to see any content differences.
+- **no duplicates even without that local record** (new laptop, teammate's machine, CI): before drafting a create, pmo
+  searches Jira for the spec link's id (`issue in issuesWithRemoteLinksByGlobalId(...)`) and drafts a "link to existing issue"
+  instead. It searches again at apply time, just before each create. People can edit labels freely, but **don't delete the
+  spec link**. If a draft shows links, apply it, then push again to see any content differences.
 - updates replace summary, description and points, and keep labels people added. The preview shows current → proposed.
   If the issue was edited in Jira after the draft was made, apply refuses; re-push for a fresh draft
 

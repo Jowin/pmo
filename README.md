@@ -112,9 +112,11 @@ Then `pmo drafts list`, `pmo drafts show D<n>`, `pmo drafts apply D<n>`.
   pass `--force`. It is resumable: completed steps are not repeated.
 - **Drafts expire and supersede.** Re-running a command retires the older pending draft for the same report, page,
   spec backlog or nudges. Drafts older than `drafts.max_age_days` (default 3) need `--force`. `pmo drafts purge` cleans up.
-- **No duplicate issues.** Issues pmo creates carry `spec-<slug>` plus `req-fr-n` or `pmo-epic-<name>` labels. If the
-  local state is missing (another machine, a fresh CI container), `backlog push` finds those issues and drafts a link instead of a
-  create. Every create also re-checks Jira at apply time.
+- **No duplicate issues.** Every issue pmo creates gets a web link back to its spec requirement with a fixed id
+  (`pmo:<PROJECT>:<spec-slug>:FR-n`). If the local state is missing (another machine, a fresh CI container),
+  `backlog push` finds those issues with the JQL function `issuesWithRemoteLinksByGlobalId` and drafts a link
+  instead of a create. Every create also re-checks Jira at apply time. This doesn't depend on labels, so people can change
+  them freely. Don't delete the spec link.
 
 - **State** lives in `.pmo/pmo.db` (SQLite): check-ins, KPI snapshots, the RAID log, the scope baseline, and spec→Jira / doc→Confluence mappings
   (this is what makes `backlog push` and `publish` idempotent).
