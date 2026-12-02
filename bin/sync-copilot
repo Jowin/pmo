@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Regenerate the GitHub Copilot files from the Claude Code skills.
+
+Source of truth: .claude/skills/pmo*/SKILL.md
+Generated:       .github/skills/pmo*/SKILL.md   (identical copies)
+                 .github/prompts/pmo*.prompt.md (slash commands in Copilot Chat)
+
+Run after editing any skill:  bin/sync-copilot      (--check: exit 1 if out of date)
+"""
+
+import re
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / ".claude" / "skills"
+SKILLS_OUT = ROOT / ".github" / "skills"
+PROMPTS_OUT = ROOT / ".github" / "prompts"
+
+# Optional input the user is asked for when running the slash command.
+INPUTS = {
+    "pmo": "What do you want to do? (blank = where are we and what's next)",
+    "pmo-setup": "Project name, Jira key, Cloud or Data Center",
+    "pmo-spec": "Feature idea, or path to an existing spec/notes",
+    "pmo-backlog": "Path to the spec, e.g. specs/feature.md",
+    "pmo-docs": "Which doc (charter, ADR, meeting notes, retro, runbook, release notes) and its topic",
+    "pmo-checkin": "Your name and update (done / next / blockers / confidence), or blank to be interviewed",
+    "pmo-kpi": "Question about progress, or blank for the full KPI picture",
+    "pmo-align": "Focus (a person, epic, or blank for everything)",
+    "pmo-review": "Audience (team / sponsor) and anything to highlight",
+}
+
+
+def description(skill_md: str) -> str:
+    m = re.search(r"^description:\s*(.+)$", skill_md, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def render_prompt(name: str, desc: str) -> str:
+    short = desc.split(" - ")[0].split(". Use when")[0].strip().rstrip(".")
+    short = short.replace("'", "''")
+    return f"""---
+description: '{short}'
+agent: 'agent'
+---
+
+Follow the instructions in the [{name} skill](../skills/{name}/SKILL.md).
+Run the `pmo` CLI with `bin/pmo` from the repository root, using the terminal tool.
+Before any command that writes to Jira or Confluence, show what will change and wait for my confirmation.
+
+Request: ${{input:request:{INPUTS.get(name, "What do you need?")}}}
+"""
+
+
+def expected() -> dict[Path, str]:
+    files: dict[Path, str] = {}
+    for d in sorted(p for p in SRC.glob("pmo*") if (p / "SKILL.md").is_file()):
+        text = (d / "SKILL.md").read_text()
+        files[SKILLS_OUT / d.name / "SKILL.md"] = text
+        files[PROMPTS_OUT / f"{d.name}.prompt.md"] = render_prompt(d.name, description(text))
+    return files
+
+
+def main() -> int:
+    check = "--check" in sys.argv
+    want = expected()
+    stale = [p for p, t in want.items() if not p.exists() or p.read_text() != t]
+    known = set(want)
+    orphans = [p for p in [*SKILLS_OUT.glob("pmo*/SKILL.md"), *PROMPTS_OUT.glob("pmo*.prompt.md")] if p not in known]
+    if check:
+        for p in stale + orphans:
+            print(f"out of date: {p.relative_to(ROOT)}")
+        if stale or orphans:
+            print("Run bin/sync-copilot")
+        return 1 if stale or orphans else 0
+    for p in orphans:
+        p.unlink()
+        if p.parent.parent == SKILLS_OUT and not any(p.parent.iterdir()):
+            shutil.rmtree(p.parent)
+    for p in stale:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(want[p])
+    print(f"{len(stale)} written, {len(orphans)} removed, {len(want) - len(stale)} unchanged")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

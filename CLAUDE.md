@@ -9,3 +9,4 @@
   so new backends must produce it.
 - Tests: `python3 -m unittest discover -s tests -t .`. These include an end-to-end CLI run on the sandbox and a mock Atlassian HTTP server.
 - Commands that write to Jira or Confluence must stay opt-in (`--publish`, `--sync`, `--apply`, `--nudge`, `backlog push` with `--dry-run` available).
+- Copilot files under `.github/skills/` and `.github/prompts/` are generated: edit `.claude/skills/` and run `bin/sync-copilot`.

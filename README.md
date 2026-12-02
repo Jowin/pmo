@@ -56,6 +56,17 @@ Open this repository in Claude Code and ask in plain language, e.g. *"set up pmo
 | `pmo-align` | Cross-system alignment checks, triage, Jira nudges |
 | `pmo-review` | Weekly status report, RAID, decisions, publish |
 
+### GitHub Copilot
+
+The same skills work in GitHub Copilot Chat (VS Code **agent mode**, Copilot CLI, Copilot coding agent):
+
+- `.github/copilot-instructions.md`: always-on instructions that point Copilot to the CLI and the right playbook (works in every Copilot version).
+- `.github/skills/pmo*/SKILL.md`: copies of the skills in Agent Skills format (in VS Code you may need a recent version with `chat.useAgentSkills` on).
+- `.github/prompts/pmo*.prompt.md`: slash commands. Type `/pmo-review`, `/pmo-checkin`, `/pmo-spec`, … in Copilot Chat.
+
+Ask/Edit modes and Copilot Chat on github.com can't run terminal commands, so they can't drive the CLI.
+Skills are edited in `.claude/skills/`; run `bin/sync-copilot` afterwards to regenerate the Copilot copies.
+
 To use the skills from another repository, copy `.claude/skills/pmo*` into that repo's `.claude/skills/`
 (or `~/.claude/skills/`) and replace `bin/pmo` with the absolute path to this checkout's `bin/pmo`.
 
